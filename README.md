@@ -74,6 +74,16 @@
 | `--list` | 입력 장치 목록 보기 | |
 | `--device` | 사용할 입력 장치 번호 | 자동 |
 
+## 두 대로 나눠 쓰기
+
+GPU가 있는 PC를 서버로 켜 두고, 다른 노트북에서는 마이크와 자막만 씁니다. 두 기기 모두 [Tailscale](https://tailscale.com)에 연결돼 있어야 합니다.
+
+1. 서버 PC: `v2` 폴더의 `run_server_tailscale.bat`을 실행합니다. 처음 실행하면 접속 키가 `v2/api_key.txt`에 만들어집니다.
+2. `client_only` 폴더에 `api_key.txt`를 복사해 넣고, `run_mac.sh`와 `run_windows.bat`의 `SERVER`를 서버 PC의 Tailscale 주소로 바꿉니다.
+3. `client_only` 폴더를 노트북으로 옮겨 Windows는 `run_windows.bat`, Mac은 `bash run_mac.sh`로 실행합니다.
+
+한 번에 한 명만 접속할 수 있습니다. 한 PC에서 시험할 때는 `run_server.bat`과 `run_client.bat`을 차례로 실행하면 됩니다. Mac에서는 아직 테스트하지 않았습니다.
+
 ## v2
 
 비슷한 목소리를 잘 구분하지 못하던 문제를 고친 버전입니다. Nemotron은 말하는 사람이 바뀌는 지점을 찾는 데 쓰고, 이름은 CAM++로 목소리를 비교해 붙입니다. `v2` 폴더의 `run.bat`으로 실행하고, 이름은 꼭 등록하는 게 좋습니다.
