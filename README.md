@@ -74,6 +74,17 @@
 | `--list` | 입력 장치 목록 보기 | |
 | `--device` | 사용할 입력 장치 번호 | 자동 |
 
+## v2
+
+비슷한 목소리를 잘 구분하지 못하던 문제를 고친 버전입니다. Nemotron은 말하는 사람이 바뀌는 지점을 찾는 데 쓰고, 이름은 CAM++로 목소리를 비교해 붙입니다. `v2` 폴더의 `run.bat`으로 실행하고, 이름은 꼭 등록하는 게 좋습니다.
+
+CAM++ 모델(28MB)을 따로 받아야 합니다. Nemotron 모델은 바깥 `models` 폴더의 것을 같이 씁니다.
+
+```powershell
+mkdir v2\models
+curl.exe -L -o v2\models\campplus_zh_en_advanced.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+```
+
 ## 저장되는 파일
 
 실행할 때마다 `logs` 폴더에 파일이 두 개 생깁니다.

@@ -2,3 +2,4 @@ transcribe-cpp==0.6.0
 sounddevice==0.5.6
 numpy==2.5.5
 websockets==17.4
+sherpa-onnx==2.0.4
