@@ -1,0 +1,12 @@
+# 실제 대화 내용이 들어 있으므로 절대 올리지 않는다
+logs/
+
+# 모델 (GitHub 파일당 한도 100MB 초과)
+models/
+*.gguf
+
+# 다른 프로젝트의 녹음 샘플을 섞어 만든 테스트 음성
+samples/test_multi_ko.wav
+
+.venv/
+__pycache__/
