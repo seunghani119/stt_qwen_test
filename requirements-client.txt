@@ -1,0 +1,4 @@
+# client.py만 실행할 때 (Mac, 다른 PC)
+sounddevice==0.5.6
+numpy==2.5.5
+websockets==17.4

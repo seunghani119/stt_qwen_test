@@ -10,3 +10,6 @@ samples/test_multi_ko.wav
 
 .venv/
 __pycache__/
+
+# 접속 키
+api_key.txt
