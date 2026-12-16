@@ -1,4 +1,4 @@
-# stt-qwen-test
+# stt_qwen_test
 
 마이크로 들어온 말을 콘솔에 실시간 자막으로 띄우고, 잡담을 뺀 내용만 텍스트로 저장하는 테스트 프로그램입니다.
 인터넷 연결 없이 로컬 모델만으로 돌아갑니다.
@@ -32,8 +32,8 @@
 1. 패키지 설치
 
    ```powershell
-   git clone <이 저장소 주소>
-   cd stt-qwen-test
+   git clone https://github.com/seunghani119/stt_qwen_test.git
+   cd stt_qwen_test
    py -3.12 -m venv .venv
    .venv\Scripts\pip install -r requirements.txt huggingface_hub
    ```
