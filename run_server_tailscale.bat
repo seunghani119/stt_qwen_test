@@ -9,5 +9,5 @@ if "%HOST%"=="" (
   exit /b 1
 )
 echo 이 PC의 Tailscale 주소: %HOST%
-"..\.venv\Scripts\python.exe" server.py --host %HOST% %*
+".venv\Scripts\python.exe" server.py --host %HOST% %*
 pause

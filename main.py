@@ -1,4 +1,4 @@
-"""마이크 -> Cohere STT 실시간 자막 + Nemotron 화자분리 -> Qwen 잡담 정제 -> 텍스트 로그.
+"""마이크 -> Cohere STT 실시간 자막 + Nemotron + CAM++ 화자 구분 -> Qwen 잡담 정제 -> 텍스트 로그.
 
 한 PC에서 혼자 실행하는 버전. 두 대로 나눠 쓰려면 server.py와 client.py를 실행한다.
 

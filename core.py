@@ -1,4 +1,4 @@
-"""모델 3개와 음성 처리. main.py와 server.py가 함께 쓴다 (Windows 전용)."""
+"""모델과 음성 처리. main.py와 server.py가 함께 쓴다 (Windows 전용)."""
 import collections
 import contextlib
 import ctypes
@@ -17,6 +17,7 @@ import numpy as np
 import transcribe_cpp
 
 from common import BLOCK, HERE, RATE, label, notice
+from speakers import CAMPP_MODEL, Speakers, Turns, load_campp
 
 LOGS = HERE / "logs"
 STT_MODEL = r"C:\transcribe.cpp\cohere-transcribe-2.0-Q8_0.gguf"
@@ -34,10 +35,7 @@ SOFT_MAX_SEC = 12          # 이보다 길면 짧은 쉼에서도 문장을 끊�
 HARD_MAX_SEC = 25          # 무조건 끊음
 PARTIAL_SEC = 0.5          # 임시 자막 갱신 주기
 PARTIAL_MIN_SEC = 1.0      # 이보다 짧은 조각은 오인식이 잦아 임시 자막을 띄우지 않음
-DIAR_FEED = 5              # 화자분리 모델에 한 번에 넘기는 블록 수 (150ms)
 DIAR_FLUSH_SEC = 1.5       # 입력이 끝났을 때 지연분(최대 1.06초)을 밀어내는 무음 길이
-MIN_TURN_MS = 400          # 이보다 짧게 끼어든 화자 전환은 오차로 보고 앞사람 말에 합침
-ENROLL_SEC = 8             # 목소리 등록에 필요한 1인당 말하기 길이
 
 SYSTEM_PROMPT = """너는 음성인식 기록을 거르는 서기다. [현재 발화] 하나를 판정하고, 필요 없는 말을 지운다.
 
@@ -116,123 +114,6 @@ class Segmenter:
         result = audio, self.position - len(audio), self.position - self.quiet * BLOCK
         self.reset()
         return result
-
-
-# ---------------------------------------------------------------- 화자분리
-class Diarizer:
-    """마이크 소리를 끊김 없이 받아 '누가 언제 말했는지'를 추적한다.
-
-    시간축은 Segmenter.position과 같다. 화자 번호는 먼저 말한 순서이며
-    프로그램이 켜져 있는 동안 유지된다.
-    """
-
-    def __init__(self, session):
-        options = transcribe_cpp.Nemotron3DiarDiarizeOptions(preset="low_latency")
-        self.stream = session.stream(family=options)
-        self.pending = []
-        self.turns, self.processed_ms = (), 0
-        self.fed = 0     # 지금까지 넘긴 샘플 수
-        self.names = {}  # 화자 번호 -> 등록한 이름
-
-    def feed(self, block):
-        self.pending.append(block)
-        self.fed += len(block)
-        if len(self.pending) >= DIAR_FEED:
-            self._push()
-
-    def _push(self):
-        update = self.stream.feed(np.concatenate(self.pending))
-        self.pending = []
-        self.turns, self.processed_ms = update.segments, update.processed_ms
-
-    def feed_silence(self, sec):
-        for _ in range(round(sec * RATE / BLOCK)):
-            self.feed(np.zeros(BLOCK, np.float32))
-
-    def enroll(self, blocks, names, level, emit):
-        """한 명씩 말하게 해 목소리를 익힌다. 같은 스트림을 이어 쓰므로 번호가 유지된다."""
-        need = round(ENROLL_SEC * RATE / BLOCK)
-        windows = []
-        for name in names:
-            emit(notice(f"[목소리 등록] {name}님만 말해 주세요. {ENROLL_SEC}/{ENROLL_SEC}초가 될 때까지 "
-                        "계속 말하면 됩니다.", "guide"))
-            voice, start, got = Segmenter(level, 0.3), self.fed, 0
-            pause = round(0.5 * RATE / BLOCK)           # 이만큼 조용해진 뒤에 시작
-            patience = round(5 * RATE / BLOCK)          # 시끄러워도 5초 뒤에는 시작
-            for block, _ in blocks:
-                if block is None:
-                    continue
-                voice.feed(block)
-                if pause > 0 and patience > 0:  # 앞사람 말이 섞이지 않게 멈출 때까지 버린다
-                    pause = round(0.5 * RATE / BLOCK) if voice.speaking else pause - 1
-                    patience -= 1
-                elif voice.speaking:
-                    self.feed(block)
-                    got += 1
-                    if got % 33 == 0:
-                        emit({"type": "partial", "text": f"{name}: {got * BLOCK // RATE}/{ENROLL_SEC}초"})
-                if got >= need:
-                    break
-            windows.append((name, start * 1000 / RATE, self.fed * 1000 / RATE))
-            self.feed_silence(0.5)
-        self.feed_silence(DIAR_FLUSH_SEC)
-        emit({"type": "partial", "text": ""})
-        by_id = {}
-        for name, t0, t1 in windows:
-            by_id.setdefault(self._speaker(self.turns, t0, t1), []).append(name)
-        missed = by_id.pop(None, [])
-        for same in by_id.values():
-            if len(same) > 1:
-                emit(notice(f"주의: {', '.join(same)}님의 목소리를 구분하지 못했습니다. "
-                            "한 명만 말했는지 확인하고 다시 실행해 보세요.", "warn"))
-        if missed:
-            emit(notice(f"주의: {', '.join(missed)}님의 목소리를 등록하지 못했습니다.", "warn"))
-        self.names = {i: "/".join(same) for i, same in by_id.items()}
-        emit(notice(f"등록 완료: {', '.join(self.names.values()) or '없음'}", "ok"))
-
-    def name(self, speaker):
-        return self.names.get(speaker, f"화자 {speaker}") if speaker else None
-
-    @staticmethod
-    def _speaker(turns, t0, t1):
-        """구간과 가장 많이 겹치는 화자. 겹치는 사람이 없으면 가장 가까운 화자."""
-        overlap = collections.Counter()
-        nearest, gap = None, 1000
-        for turn in turns:
-            shared = min(t1, turn.t1_ms) - max(t0, turn.t0_ms)
-            if shared > 0:
-                overlap[turn.speaker_id] += shared
-            elif -shared < gap:
-                nearest, gap = turn.speaker_id, -shared
-        return overlap.most_common(1)[0][0] if overlap else nearest
-
-    def split(self, text, words, start_ms):
-        """확정된 문장을 [(화자 이름 또는 None, 텍스트)]로 나눈다."""
-        # turns는 시간순이 아니라 화자별로 묶여 있으므로 시간으로 골라낸다
-        end_ms = start_ms + max((w.t1_ms for w in words), default=0)
-        turns = [t for t in self.turns if t.t1_ms > start_ms - 1000 and t.t0_ms < end_ms + 1000]
-        runs = []  # [화자, 시작, 끝, 단어들]
-        for w in words:
-            t0, t1 = start_ms + w.t0_ms, start_ms + w.t1_ms
-            speaker = self._speaker(turns, t0, max(t1, t0 + 1))
-            if runs and speaker in (runs[-1][0], None):
-                runs[-1][2] = t1
-                runs[-1][3].append(w.text.strip())
-            else:
-                runs.append([speaker, t0, t1, [w.text.strip()]])
-        merged = []
-        for run in runs:
-            short = run[2] - run[1] < MIN_TURN_MS
-            if merged and (short or run[0] == merged[-1][0]):
-                merged[-1][2] = run[2]
-                merged[-1][3] += run[3]
-            elif merged and merged[-1][2] - merged[-1][1] < MIN_TURN_MS:
-                merged[-1] = [run[0], merged[-1][1], run[2], merged[-1][3] + run[3]]
-            else:
-                merged.append(run)
-        if len(merged) <= 1:
-            return [(self.name(merged[0][0]) if merged else None, text)]
-        return [(self.name(speaker), " ".join(parts)) for speaker, _, _, parts in merged]
 
 
 # ---------------------------------------------------------------- Qwen
@@ -366,7 +247,7 @@ class Engine:
 
     def __init__(self, emit, qwen="qwen3", qwen_port=8099, diarize=True):
         found = glob.glob(str(HF_HUB / QWEN_MODELS[qwen]))
-        diar_files = [DIAR_MODEL] if diarize else []
+        diar_files = [DIAR_MODEL, CAMPP_MODEL] if diarize else []
         for path in (STT_MODEL, LLAMA_SERVER, *diar_files, *(found or [QWEN_MODELS[qwen]])):
             if not os.path.exists(path):
                 raise SystemExit(f"파일이 없습니다: {path}")
@@ -378,15 +259,16 @@ class Engine:
             stack.callback(self.qwen.close)
             model = stack.enter_context(transcribe_cpp.Model(STT_MODEL))
             self.session = stack.enter_context(model.session())
-            self.diar_session = None
+            self.diar_session = self.campp = None
             if diarize:
                 diar_model = stack.enter_context(transcribe_cpp.Model(str(DIAR_MODEL)))
                 self.diar_session = stack.enter_context(diar_model.diarize_session())
                 # 셰이더를 미리 준비한다. 대화마다 스트림을 새로 열므로 기록은 남지 않는다.
-                warm_diar = Diarizer(self.diar_session)
+                warm_diar = Turns(self.diar_session)
                 for _ in range(100):
                     warm_diar.feed(np.zeros(BLOCK, np.float32))
                 warm_diar.stream.reset()
+                self.campp = load_campp()
             warm = np.random.default_rng(0).normal(0, 0.01, RATE * 10).astype(np.float32)
             for sec in (10, 3, 1):
                 self.session.run(warm[:RATE * sec], language="ko", timestamps="none")
@@ -409,10 +291,11 @@ class Engine:
         """
         stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
         raw_path, clean_path = LOGS / f"{stamp}_raw.txt", LOGS / f"{stamp}_clean.txt"
-        diarizer = Diarizer(self.diar_session) if diarize and self.diar_session else None
+        turns = Turns(self.diar_session) if diarize and self.diar_session else None
+        speakers = Speakers(self.campp) if turns else None
         seg = Segmenter(level, silence)
         jobs = queue.Queue()
-        waiting = collections.deque()  # 화자 판정을 기다리는 확정 문장
+        waiting = collections.deque()  # Nemotron이 따라오기를 기다리는 확정 문장
         count = 0
 
         def stt(audio, timestamps="none"):
@@ -422,19 +305,20 @@ class Engine:
             emit({"type": "partial", "text": text})
 
         def finalize(audio, start, speech_end):
-            result = stt(audio, "word" if diarizer else "none")
+            result = stt(audio, "word" if turns else "none")
             text = result.text.strip()
             partial(text)
             if text:
                 ms = 1000 / RATE
-                waiting.append((datetime.now(), text, result.words, start * ms, speech_end * ms))
+                waiting.append((datetime.now(), text, result.words, audio, start * ms, speech_end * ms))
 
         def emit_ready():
-            """화자분리가 문장 끝까지 따라온 것부터 순서대로 내보낸다."""
+            """Nemotron이 문장 끝까지 따라온 것부터 순서대로 내보낸다."""
             nonlocal count
-            while waiting and (diarizer is None or diarizer.processed_ms >= waiting[0][4]):
-                when, text, words, start_ms, _ = waiting.popleft()
-                parts = diarizer.split(text, words, start_ms) if diarizer else [(None, text)]
+            while waiting and (turns is None or turns.processed_ms >= waiting[0][5]):
+                when, text, words, audio, start_ms, end_ms = waiting.popleft()
+                parts = (speakers.split(audio, text, words, turns.cuts(start_ms, end_ms)) if speakers
+                         else [(None, text)])
                 if not waiting and not seg.speaking:
                     partial("")
                 for speaker, part in parts:
@@ -449,11 +333,11 @@ class Engine:
             done = seg.feed(block)
             if done is not None:
                 finalize(*done)
-            if diarizer and block is not None:
-                diarizer.feed(block)
-            elif diarizer and waiting:
-                diarizer.feed_silence(DIAR_FLUSH_SEC)
-                seg.position = diarizer.fed
+            if turns and block is not None:
+                turns.feed(block)
+            elif turns and waiting:
+                turns.feed_silence(DIAR_FLUSH_SEC)
+                seg.position = turns.fed
             emit_ready()
             return done is not None
 
@@ -461,9 +345,9 @@ class Engine:
         worker.start()
         last = 0.0
         try:
-            if diarizer and names:
-                diarizer.enroll(blocks, names, level, emit)
-                seg.position = diarizer.fed
+            if turns and names:
+                speakers.enroll(blocks, names, lambda: Segmenter(level, 0.3), turns, emit)
+                seg.position = turns.fed
                 emit(notice("이제 자유롭게 대화하세요.", "ok"))
             for block, caught_up in blocks:
                 if feed(block):
@@ -480,6 +364,6 @@ class Engine:
                 emit(notice("남은 문장을 정제하는 중..."))
             jobs.put(None)
             worker.join()
-            if diarizer:
-                diarizer.stream.reset()
+            if turns:
+                turns.stream.reset()
         return raw_path, clean_path

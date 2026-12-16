@@ -14,10 +14,11 @@
 | 역할 | 모델 | 크기 |
 |---|---|---|
 | 음성 인식 | Cohere Transcribe 2.0 (Q8_0) | 2.35GB |
-| 화자 구분 | Nemotron 3 Diarization (Q8_0) | 109MB |
+| 말하는 사람이 바뀌는 지점 찾기 | Nemotron 3 Diarization (Q8_0) | 109MB |
+| 목소리 비교해 이름 붙이기 | CAM++ (3D-Speaker, CPU) | 28MB |
 | 잡담 거르기 | Qwen3-4B-Instruct-2507 (Q4_K_M) | 2.5GB |
 
-음성 인식과 화자 구분은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), Qwen은 [llama.cpp](https://github.com/ggml-org/llama.cpp)로 실행합니다.
+Cohere와 Nemotron은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), CAM++는 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Qwen은 [llama.cpp](https://github.com/ggml-org/llama.cpp)로 실행합니다.
 
 ## 개발 환경
 
@@ -40,6 +41,7 @@
    ```powershell
    .venv\Scripts\hf download handy-computer/cohere-transcribe-2.0-gguf cohere-transcribe-2.0-Q8_0.gguf --local-dir C:\transcribe.cpp
    .venv\Scripts\hf download handy-computer/Nemotron-3-Diarization-gguf Nemotron-3-Diarization-Q8_0.gguf --local-dir models
+   curl.exe -L -o models\campplus_zh_en_advanced.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
    .venv\Scripts\hf download unsloth/Qwen3-4B-Instruct-2507-GGUF Qwen3-4B-Instruct-2507-Q4_K_M.gguf
    ```
 
@@ -49,11 +51,13 @@
 
    [릴리스 페이지](https://github.com/ggml-org/llama.cpp/releases)에서 Windows용 CUDA 빌드(`llama-...-bin-win-cuda-...-x64.zip`)와 `cudart-...zip`을 받아 `C:\llama-cuda`에 함께 풉니다.
 
-다른 위치에 설치했다면 `main.py` 위쪽의 `STT_MODEL`, `LLAMA_SERVER` 경로를 바꾸면 됩니다.
+다른 위치에 설치했다면 `core.py` 위쪽의 `STT_MODEL`, `LLAMA_SERVER` 경로를 바꾸면 됩니다.
 
 ## 실행
 
-`run.bat`을 실행하고 대화할 사람 이름을 입력합니다. 한 명씩 8초 정도 말해서 목소리를 등록하면 자막에 이름이 붙습니다. 이름 없이 Enter를 누르면 등록을 건너뛰고 `화자 1`, `화자 2`로 표시합니다.
+`run.bat`을 실행하고 대화할 사람 이름을 입력합니다. 한 명씩 8초 정도 말해서 목소리를 등록하면 자막에 이름이 붙습니다. 이름 뒤에 `?`가 붙으면 확신이 없다는 뜻이고, 등록하지 않은 사람은 `미등록`으로 나옵니다.
+
+이름 없이 Enter를 누르면 등록을 건너뛰고 `화자 1`, `화자 2`로 표시하지만 많이 틀립니다.
 
 종료는 Ctrl+C입니다.
 
@@ -76,22 +80,11 @@
 
 GPU가 있는 PC를 서버로 켜 두고, 다른 노트북에서는 마이크와 자막만 씁니다. 두 기기 모두 [Tailscale](https://tailscale.com)에 연결돼 있어야 합니다.
 
-1. 서버 PC: `v2` 폴더의 `run_server_tailscale.bat`을 실행합니다. 처음 실행하면 접속 키가 `v2/api_key.txt`에 만들어집니다.
+1. 서버 PC: `run_server_tailscale.bat`을 실행합니다. 처음 실행하면 접속 키가 `api_key.txt`에 만들어집니다.
 2. `client_only` 폴더에 `api_key.txt`를 복사해 넣고, `run_mac.sh`와 `run_windows.bat`의 `SERVER`를 서버 PC의 Tailscale 주소로 바꿉니다.
 3. `client_only` 폴더를 노트북으로 옮겨 Windows는 `run_windows.bat`, Mac은 `bash run_mac.sh`로 실행합니다.
 
 한 번에 한 명만 접속할 수 있습니다. 한 PC에서 시험할 때는 `run_server.bat`과 `run_client.bat`을 차례로 실행하면 됩니다. Mac에서는 아직 테스트하지 않았습니다.
-
-## v2
-
-비슷한 목소리를 잘 구분하지 못하던 문제를 고친 버전입니다. Nemotron은 말하는 사람이 바뀌는 지점을 찾는 데 쓰고, 이름은 CAM++로 목소리를 비교해 붙입니다. `v2` 폴더의 `run.bat`으로 실행하고, 이름은 꼭 등록하는 게 좋습니다.
-
-CAM++ 모델(28MB)을 따로 받아야 합니다. Nemotron 모델은 바깥 `models` 폴더의 것을 같이 씁니다.
-
-```powershell
-mkdir v2\models
-curl.exe -L -o v2\models\campplus_zh_en_advanced.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
-```
 
 ## 저장되는 파일
 
