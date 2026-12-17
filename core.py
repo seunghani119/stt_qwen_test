@@ -242,6 +242,7 @@ class Engine:
       final    id, time, speaker, text     확정된 문장
       refined  id, speaker, keep, text     같은 id 문장의 정제 결과
       hold     text                        사용자가 Enter를 누르기를 기다리는 중
+      started                              등록을 마치고 회의 기록을 시작함
       notice   level, text                 안내문
     emit은 정제 스레드에서도 불리며, 예외를 내면 안 된다.
     """
@@ -362,6 +363,7 @@ class Engine:
                 if len(speakers.names) == len(names) and wait(
                         "모두 등록했습니다. 회의를 시작하겠습니까? 준비되면 Enter를 누르세요."):
                     emit(notice("회의를 시작합니다. 이제 자유롭게 대화하세요.", "ok"))
+            emit({"type": "started"})
             for block, caught_up in blocks:
                 if feed(block):
                     continue

@@ -10,12 +10,13 @@
 """
 import argparse
 import sys
+import threading
 
 import sounddevice as sd
 
 from common import parse_names
 from core import QWEN_MODELS, Engine
-from terminal import Console, ask_names, enter_pressed, mic_blocks, show, wav_blocks
+from terminal import Console, ask_names, enter_pressed, mic_blocks, pausable, show, wav_blocks
 
 
 def main():
@@ -40,13 +41,20 @@ def main():
         args.speakers = ask_names()
     names = parse_names(args.speakers)
 
+    started = threading.Event()
+
     def emit(event):
         show(ui, event)
+        if event["type"] == "started":
+            started.set()
 
     try:
         with Engine(emit, args.qwen, args.port, not args.no_diarize) as engine:
             blocks = wav_blocks(args.wav, ui) if args.wav else mic_blocks(args.device, ui)
-            go = enter_pressed if not args.wav and sys.stdin.isatty() else None
+            go = None
+            if not args.wav and sys.stdin.isatty():
+                go = enter_pressed
+                blocks = pausable(blocks, ui, started)
             raw, clean = engine.run(blocks, emit, names, args.lang, args.level, args.silence, go=go)
     except KeyboardInterrupt:
         return

@@ -61,7 +61,7 @@ Cohere와 Nemotron은 [transcribe.cpp](https://github.com/handy-computer/transcr
 
 이름 없이 Enter를 누르면 등록을 건너뛰고 `화자 1`, `화자 2`로 표시하지만 많이 틀립니다.
 
-종료는 Ctrl+C입니다.
+회의 중에 Enter를 누르면 일시정지하고, 다시 누르면 이어서 기록합니다. 멈춰 있는 동안 한 말은 기록하지 않습니다. 종료는 Ctrl+C입니다.
 
 마이크가 없을 때는 샘플 음성으로 확인할 수 있습니다.
 

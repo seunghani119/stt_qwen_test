@@ -157,6 +157,28 @@ def wav_blocks(path, ui):
     yield None, True
 
 
+def pausable(blocks, ui, started):
+    """회의가 시작된 뒤 Enter를 누르면 멈추고, 다시 누르면 이어간다. 멈춘 동안의 소리는 버린다."""
+    ready = paused = False
+    try:
+        for item in blocks:
+            if started.is_set() and not ready:
+                ready = True
+                enter_pressed()  # 시작하기 전에 눌린 Enter는 무시한다
+                ui.line("Enter: 일시정지 / 다시 시작,  Ctrl+C: 종료", "90")
+            elif ready and enter_pressed():
+                paused = not paused
+                if paused:
+                    ui.line("일시정지했습니다. 지금부터 하는 말은 기록하지 않습니다. 다시 시작하려면 Enter를 누르세요.", "93")
+                    yield None, True  # 말하던 문장을 마무리
+                else:
+                    ui.line("다시 시작합니다.", "92")
+            if not paused:
+                yield item
+    finally:
+        blocks.close()
+
+
 # ---------------------------------------------------------------- 이벤트 표시
 def show(ui, event):
     """core.Engine이 내보낸 이벤트를 화면에 그린다. 서버를 거쳐 와도 모양이 같다."""

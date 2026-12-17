@@ -18,7 +18,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
 from common import PORT, parse_names, saved_key
-from terminal import Console, ask_names, enter_pressed, mic_blocks, show, wav_blocks
+from terminal import Console, ask_names, enter_pressed, mic_blocks, pausable, show, wav_blocks
 
 
 def to_pcm(block):
@@ -36,8 +36,8 @@ def receive(ws, ui, state):
                 state["ready"].set()
             else:
                 show(ui, event)
-                if event["type"] == "hold":
-                    state["hold"].set()
+                if event["type"] in ("hold", "started"):
+                    state[event["type"]].set()
     except ConnectionClosed:
         pass
     finally:
@@ -81,7 +81,7 @@ def main():
                          f"서버 화면에 '접속 대기 중'이 떠 있는지 확인하세요.\n{e}")
 
     state = {"ready": threading.Event(), "closed": threading.Event(),
-             "hold": threading.Event(), "end": None}
+             "hold": threading.Event(), "started": threading.Event(), "end": None}
     with ws:
         threading.Thread(target=receive, args=(ws, ui, state), daemon=True).start()
         blocks = None
@@ -92,6 +92,8 @@ def main():
             if not state["closed"].is_set():
                 ui.line(f"서버에 연결됨: {args.server}:{args.port}", "92")
                 blocks = wav_blocks(args.wav, ui) if args.wav else mic_blocks(args.device, ui)
+                if start["hold"]:
+                    blocks = pausable(blocks, ui, state["started"])
                 for block, _ in blocks:
                     if state["hold"].is_set() and enter_pressed():
                         state["hold"].clear()
