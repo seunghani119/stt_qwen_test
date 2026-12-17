@@ -2,6 +2,7 @@
 import os
 import queue
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -175,5 +176,34 @@ def show(ui, event):
         ui.line(event["text"], COLORS.get(event["level"], "0"))
 
 
+def ask_names_mac():
+    """입력창을 띄워 받는다. 터미널 앱이 한글을 치는 순간 꺼지는 Mac이 있어서다. 창을 못 띄우면 None."""
+    print("이름 입력창을 띄웠습니다. 안 보이면 다른 창 뒤를 확인하세요.", flush=True)
+    script = ("try", "tell current application to activate", "end try",
+              'text returned of (display dialog "대화할 사람 이름을 쉼표로 입력하세요.\n예: 민수,지영\n\n'
+              '비워 두면 등록 없이 시작합니다." default answer "" with title "실시간 자막" '
+              'buttons {"종료", "확인"} default button "확인" cancel button "종료")')
+    try:
+        done = subprocess.run(["osascript", *(x for line in script for x in ("-e", line))], capture_output=True)
+    except OSError:
+        return None
+    if b"-128" in done.stderr:  # 종료 버튼
+        raise SystemExit("종료했습니다.")
+    return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else None
+
+
 def ask_names():
-    return input("대화할 사람 이름을 쉼표로 입력하세요 (예: 민수,지영 / 등록 없이 시작하려면 Enter): ")
+    if sys.platform == "darwin":
+        names = ask_names_mac()
+        if names is not None:
+            return names
+    print("대화할 사람 이름을 쉼표로 입력하세요 (예: 민수,지영 / 등록 없이 시작하려면 Enter)")
+    if os.name == "nt":
+        return input("이름> ")
+    os.system("stty iutf8 2>/dev/null")  # 지우기 키가 한글을 바이트가 아니라 글자 단위로 지우게 한다
+    while True:
+        print("이름> ", end="", flush=True)
+        try:
+            return sys.stdin.buffer.readline().decode("utf-8")
+        except UnicodeDecodeError:  # input()은 여기서 프로그램이 죽는다
+            print("글자가 깨져서 들어왔습니다. 다시 입력해 주세요.")

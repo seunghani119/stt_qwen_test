@@ -86,7 +86,7 @@ GPU가 있는 PC를 서버로 켜 두고, 다른 노트북에서는 마이크와
 2. `client_only` 폴더에 `api_key.txt`를 복사해 넣고, `run_mac.sh`와 `run_windows.bat`의 `SERVER`를 서버 PC의 Tailscale 주소로 바꿉니다.
 3. `client_only` 폴더를 노트북으로 옮겨 Windows는 `run_windows.bat`, Mac은 `bash run_mac.sh`로 실행합니다.
 
-한 번에 한 명만 접속할 수 있습니다. 한 PC에서 시험할 때는 `run_server.bat`과 `run_client.bat`을 차례로 실행하면 됩니다. Mac에서는 아직 테스트하지 않았습니다.
+한 번에 한 명만 접속할 수 있습니다. 한 PC에서 시험할 때는 `run_server.bat`과 `run_client.bat`을 차례로 실행하면 됩니다. Mac에서는 이름을 별도 입력창으로 받습니다. 아직 끝까지 테스트하지는 않았습니다.
 
 ## 저장되는 파일
 

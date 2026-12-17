@@ -1,5 +1,6 @@
 """서버와 클라이언트가 함께 쓰는 값. 모델이나 마이크 라이브러리는 여기서 부르지 않는다."""
 import os
+import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -20,7 +21,8 @@ def saved_key():
 
 
 def parse_names(text):
-    names = list(dict.fromkeys(n.strip() for n in (text or "").split(",") if n.strip()))
+    text = unicodedata.normalize("NFC", text or "")  # Mac에서 복사한 한글은 자모가 풀려 있을 수 있다
+    names = list(dict.fromkeys(n.strip() for n in text.split(",") if n.strip()))
     if len(names) > MAX_SPEAKERS:
         raise SystemExit(f"화자는 최대 {MAX_SPEAKERS}명까지 등록할 수 있습니다.")
     return names
