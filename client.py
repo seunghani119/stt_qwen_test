@@ -17,7 +17,7 @@ import sounddevice as sd
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
-from common import PORT, parse_names, saved_key
+from common import PORT, Fix, parse_names, saved_key
 from terminal import Console, ask_names, enter_pressed, mic_blocks, pausable, show, wav_blocks
 
 
@@ -98,7 +98,10 @@ def main():
                     if state["hold"].is_set() and enter_pressed():
                         state["hold"].clear()
                         ws.send(json.dumps({"type": "go"}))
-                    ws.send(json.dumps({"type": "flush"}) if block is None else to_pcm(block))
+                    if isinstance(block, Fix):
+                        ws.send(json.dumps({"type": "fix", **block._asdict()}))
+                    else:
+                        ws.send(json.dumps({"type": "flush"}) if block is None else to_pcm(block))
         except (KeyboardInterrupt, ConnectionClosed):
             pass
         finally:

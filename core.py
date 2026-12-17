@@ -6,6 +6,7 @@ import glob
 import json
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -16,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import transcribe_cpp
 
-from common import BLOCK, HERE, RATE, label, notice
+from common import BLOCK, HERE, RATE, Fix, label, notice
 from speakers import CAMPP_MODEL, Speakers, Turns, load_campp
 
 LOGS = HERE / "logs"
@@ -211,26 +212,97 @@ class Qwen:
         self.log.close()
 
 
-def append(path, when, text):
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(f"[{when:%H:%M:%S}] {text}\n")
+class Transcript:
+    """대화 하나의 기록 파일 두 개. 이름을 고치면 이미 저장한 줄도 바꾼다."""
+
+    def __init__(self, raw_path, clean_path):
+        self.raw_path, self.clean_path = raw_path, clean_path
+        self.lock = threading.Lock()  # 음성 스레드와 정제 스레드가 함께 쓴다
+        self.lines = {}               # 번호 -> {when, speaker, raw, clean, mark}
+
+    def _format(self, line, kind):
+        mark = line["mark"] if kind == "clean" else ""
+        return f"[{line['when']:%H:%M:%S}] {mark}{label(line['speaker'], line[kind])}\n"
+
+    def _append(self, path, line, kind):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(self._format(line, kind))
+
+    def add(self, number, when, speaker, text):
+        with self.lock:
+            self.lines[number] = line = {"when": when, "speaker": speaker, "raw": text, "clean": "", "mark": ""}
+            self._append(self.raw_path, line, "raw")
+
+    def add_clean(self, number, text, mark=""):
+        with self.lock:
+            line = self.lines[number]
+            line["clean"], line["mark"] = text, mark
+            self._append(self.clean_path, line, "clean")
+
+    def speaker(self, number):
+        with self.lock:
+            return self.lines[number]["speaker"]
+
+    def rename(self, number, speaker):
+        """이름을 바꾸고 파일을 다시 쓴다."""
+        with self.lock:
+            line = self.lines[number]
+            if line["speaker"] == speaker:
+                return
+            line["speaker"] = speaker
+            for path, kind in ((self.raw_path, "raw"), (self.clean_path, "clean")):
+                if line[kind]:
+                    new = path.with_suffix(".tmp")  # 쓰다가 꺼져도 원래 파일은 남는다
+                    new.write_text("".join(self._format(x, kind) for x in self.lines.values() if x[kind]),
+                                   encoding="utf-8", newline=os.linesep)
+                    os.replace(new, path)
 
 
-def refine_worker(qwen, jobs, clean_path, emit):
+def refine_worker(qwen, jobs, transcript, emit):
     context = collections.deque(maxlen=3)
     while (job := jobs.get()) is not None:
-        number, when, speaker, text = job
+        number, text = job
         try:
             result = qwen.refine(text, context)
         except Exception as e:  # 정제에 실패해도 내용은 잃지 않는다
             emit(notice(f"  ! Qwen 오류, 원문 저장: {e}", "warn"))
-            append(clean_path, when, f"(미정제) {label(speaker, text)}")
+            transcript.add_clean(number, text, "(미정제) ")
         else:
             if result:
-                append(clean_path, when, label(speaker, result))
-            emit({"type": "refined", "id": number, "speaker": speaker,
+                transcript.add_clean(number, result)
+            emit({"type": "refined", "id": number, "speaker": transcript.speaker(number),
                   "keep": bool(result), "text": result or text})
-        context.append(label(speaker, text))
+        context.append(label(transcript.speaker(number), text))
+
+
+# ---------------------------------------------------------------- 대화 흐름으로 이름 짐작
+# Qwen에게 물어봤더니 이야기에 나오기만 한 이름도 말한 사람으로 찍어서, 부르는 말투만 규칙으로 찾는다.
+ASKING = re.compile(r"(\?|주세요|주실래요|드립니다|드려요|주시겠어요|봐요|돼|줘|해라|하세요)[.?! ]*$")
+
+
+def called(text, names):
+    """(이 말이 직접 부른 사람, 스스로 이름을 밝힌 사람). 없으면 None."""
+    to = me = None
+    for name in names:
+        n = re.escape(name[-2:])  # 성을 빼고 부르는 경우
+        if re.search(rf"(^|\s)(저|저는|전|나|나는|네)\s+{n}(이고|이에요|인데|입니다|이라고|이야|예요)", text):
+            me = name
+        elif ASKING.search(text) and re.search(
+                rf"(^|[\s,.]){n}(님|씨|\s씨|아|야|이)?(,|은 어|은 다|는 어|이 [^ ]+해 "
+                r"|\s(이거|이것|혹시|잠|다음|이번|오늘|내일|그거|좀|같이|소리|언제|어떻게|지금))", text):
+            to = name
+    return to, me
+
+
+def guess_by_talk(text, last_speaker, last_text, names):
+    """목소리가 비슷한 두 사람 중 누가 말했는지 대화 흐름으로 짐작한다. 단서가 없으면 None."""
+    to, me = called(text, names)
+    if me:
+        return me
+    if to:  # 자기를 부르며 말하지는 않는다
+        return names[1 - names.index(to)]
+    to, _ = called(last_text, names)
+    return to if to != last_speaker.rstrip("?") else None
 
 
 # ---------------------------------------------------------------- 엔진
@@ -290,7 +362,8 @@ class Engine:
             go=None):
         """대화 하나를 끝까지 처리하고 (원문 경로, 정제본 경로)를 반환한다.
 
-        blocks는 (30ms 오디오 또는 None, 밀린 입력이 없는지)를 내는 제너레이터.
+        blocks는 (30ms 오디오 또는 None 또는 Fix, 밀린 입력이 없는지)를 내는 제너레이터.
+        None은 말하던 문장을 마무리하라는 뜻, Fix는 이름을 고치라는 뜻이다.
         go를 주면 한 사람을 등록할 때마다 hold를 내보내고, go()가 참이 될 때까지
         들어온 소리를 버리며 기다린다. go()는 신호 하나에 한 번만 참이어야 한다.
         """
@@ -299,6 +372,8 @@ class Engine:
         turns = Turns(self.diar_session) if diarize and self.diar_session else None
         speakers = Speakers(self.campp) if turns else None
         seg = Segmenter(level, silence)
+        transcript = Transcript(raw_path, clean_path)
+        recent = collections.deque(maxlen=20)  # 이름을 고칠 수 있는 최근 말 (번호, 텍스트, 소리)
         jobs = queue.Queue()
         waiting = collections.deque()  # Nemotron이 따라오기를 기다리는 확정 문장
         count = 0
@@ -323,15 +398,20 @@ class Engine:
             while waiting and (turns is None or turns.processed_ms >= waiting[0][5]):
                 when, text, words, audio, start_ms, end_ms = waiting.popleft()
                 parts = (speakers.split(audio, text, words, turns.cuts(start_ms, end_ms)) if speakers
-                         else [(None, text)])
+                         else [(None, text, None)])
                 if not waiting and not seg.speaking:
                     partial("")
-                for speaker, part in parts:
+                for speaker, part, voice in parts:
+                    if speakers and speakers.enrolled and speaker.endswith("?") and recent:
+                        two, (key, last, _) = speakers.candidates(voice), recent[-1]
+                        if len(two) == 2 and (found := guess_by_talk(part, transcript.speaker(key), last, two)):
+                            speaker = f"{found}?"  # 짐작일 뿐이므로 ?를 남기고 목소리 기준에도 반영하지 않는다
                     count += 1
-                    append(raw_path, when, label(speaker, part))
+                    transcript.add(count, when, speaker, part)
+                    recent.append((count, part, voice))
                     emit({"type": "final", "id": count, "time": f"{when:%H:%M:%S}",
                           "speaker": speaker, "text": part})
-                    jobs.put((count, when, speaker, part))
+                    jobs.put((count, part))
 
         def feed(block):
             """블록 하나를 처리한다. None이면 말하던 문장과 대기 중인 문장을 모두 마무리."""
@@ -346,6 +426,22 @@ class Engine:
             emit_ready()
             return done is not None
 
+        def fix(number, back):
+            """사용자가 알려준 대로 이름과 기록을 고치고, 그 목소리를 기준에 반영한다."""
+            if not (speakers and speakers.enrolled):
+                return emit(notice("목소리를 등록했을 때만 이름을 고칠 수 있습니다.", "warn"))
+            if not 0 <= number <= len(speakers.names):
+                return emit(notice(f"{number}번은 없습니다. 0~{len(speakers.names)} 중에서 고르세요.", "warn"))
+            if not 0 <= back < len(recent):
+                return emit(notice("고칠 말을 찾지 못했습니다.", "warn"))
+            key, text, voice = recent[-1 - back]
+            before, after = transcript.speaker(key), speakers.names[number - 1] if number else "미등록"
+            transcript.rename(key, after)
+            learned = speakers.teach(key, number - 1 if number else None, voice)
+            change = f"이름 고침: {before} → {after}" if before != after else f"이름 확인: {after}"
+            emit(notice(f"{change}: {text}"
+                        + ("" if learned or not number else "  (짧아서 목소리 기준에는 넣지 않음)"), "ok"))
+
         def wait(text):
             """go 신호가 오면 True, 기다리다 입력이 끝나면 False."""
             if go is None:
@@ -353,7 +449,7 @@ class Engine:
             emit({"type": "hold", "text": text})
             return any(go() for _ in blocks)
 
-        worker = threading.Thread(target=refine_worker, args=(self.qwen, jobs, clean_path, emit))
+        worker = threading.Thread(target=refine_worker, args=(self.qwen, jobs, transcript, emit))
         worker.start()
         last = 0.0
         try:
@@ -363,8 +459,15 @@ class Engine:
                 if len(speakers.names) == len(names) and wait(
                         "모두 등록했습니다. 회의를 시작하겠습니까? 준비되면 Enter를 누르세요."):
                     emit(notice("회의를 시작합니다. 이제 자유롭게 대화하세요.", "ok"))
+                    if go:
+                        people = ", ".join(f"{i} {n}" for i, n in enumerate([*speakers.names], 1))
+                        emit(notice(f"이름이 틀리면 번호 + Enter: {people}, 0 미등록  "
+                                    "(하나 앞의 말은 '2 1'처럼 뒤에 1을 붙임)"))
             emit({"type": "started"})
             for block, caught_up in blocks:
+                if isinstance(block, Fix):
+                    fix(*block)
+                    continue
                 if feed(block):
                     continue
                 if (caught_up and len(seg.blocks) * BLOCK >= PARTIAL_MIN_SEC * RATE

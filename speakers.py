@@ -28,6 +28,15 @@ SURE = 0.45                # 이름을 확신하는 최소 유사도
 MARGIN = 0.05              # 2등과 이만큼 차이 나야 확신
 LONG_ENOUGH = 50           # 새 화자로 판단하려면 필요한 말 길이 (1.5초)
 
+# 회의 중 목소리 기준 보강. 한국어 화자 13명으로 고르고 다른 13명으로 확인한 값
+LEARN_SURE = 0.55          # 이만큼 비슷하고
+LEARN_LONG = 100           # 이만큼 길게 말했을 때만 스스로 보강한다 (3초)
+LEARN_WEIGHT = 0.3         # 스스로 들은 말의 비중. 나머지는 처음 등록한 목소리
+LEARN_KEEP = 8             # 최근 몇 문장을 쓸지
+TEACH_LONG = 33            # 사용자가 고쳐 준 말이 이보다 짧으면 이름만 바꾼다 (1초)
+TEACH_WEIGHT = 0.5         # 사용자가 고쳐 준 말의 비중
+TEACH_KEEP = 5
+
 
 def load_campp():
     return sherpa_onnx.SpeakerEmbeddingExtractor(
@@ -76,6 +85,10 @@ class Turns:
         return found
 
 
+def unit(vector):
+    return vector / np.linalg.norm(vector)
+
+
 def voiced_blocks(audio):
     """(소리가 있는 블록들, 각 블록의 원래 번호). 쉼과 앞뒤 침묵은 지문을 흐리므로 뺀다."""
     blocks = audio[:len(audio) // BLOCK * BLOCK].reshape(-1, BLOCK)
@@ -94,13 +107,16 @@ class Speakers:
         self.model = model
         self.names, self.prints = [], []
         self.enrolled = False
+        self.base = []     # 처음 등록한 지문. 보강해도 항상 남겨 둔다
+        self.heard = []    # 사람마다 스스로 확신한 말의 지문들
+        self.taught = {}   # 문장 번호 -> (사람 번호, 사용자가 고쳐 준 말의 지문)
 
     def embed(self, blocks):
         stream = self.model.create_stream()
         stream.accept_waveform(RATE, np.ascontiguousarray(blocks).reshape(-1))
         stream.input_finished()
         vector = np.array(self.model.compute(stream))
-        return vector / np.linalg.norm(vector)
+        return unit(vector)
 
     # ------------------------------------------------------------ 등록
     def enroll(self, blocks, names, make_segmenter, turns, emit, wait):
@@ -124,6 +140,8 @@ class Speakers:
                 emit(notice(f"주의: {problem} {after}", "warn"))
             self.names.append(name)
             self.prints.append(vector)
+            self.base.append(vector)
+            self.heard.append([])
             self.enrolled = True
             emit(notice(f"{name}님 등록 완료", "ok"))
 
@@ -134,7 +152,7 @@ class Speakers:
         patience = round(5 * RATE / BLOCK)     # 시끄러워도 5초 뒤에는 시작
         heard = []
         for block, _ in blocks:
-            if block is None:
+            if not isinstance(block, np.ndarray):
                 continue
             voice.feed(block)
             turns.feed(block)
@@ -158,6 +176,40 @@ class Speakers:
             if float(vector @ other) > SAME_PERSON:
                 return vector, f"{name}님과 목소리가 거의 같게 들립니다."
         return vector, None
+
+    # ------------------------------------------------------------ 회의 중 보강
+    def _rebuild(self, who):
+        """처음 등록한 지문에 스스로 들은 말과 사용자가 고쳐 준 말을 섞어 지금 쓸 지문을 만든다."""
+        vector = self.base[who]
+        if self.heard[who]:
+            vector = unit((1 - LEARN_WEIGHT) * vector + LEARN_WEIGHT * np.mean(self.heard[who], axis=0))
+        taught = [v for w, v in self.taught.values() if w == who][-TEACH_KEEP:]
+        if taught:
+            vector = unit((1 - TEACH_WEIGHT) * vector + TEACH_WEIGHT * np.mean(taught, axis=0))
+        self.prints[who] = vector
+
+    def teach(self, key, who, audio):
+        """사용자가 문장 key의 주인을 알려줬다. who가 None이면 등록하지 않은 사람. 지문에 반영했으면 True."""
+        blocks, _ = voiced_blocks(audio)
+        self.taught.pop(key, None)
+        if len(blocks) >= TEACH_LONG:
+            vector = self.embed(blocks)
+            # 다른 사람의 말로 잘못 보강해 둔 것이 있으면 뺀다
+            self.heard = [h if i == who else [v for v in h if float(v @ vector) < 0.95]
+                          for i, h in enumerate(self.heard)]
+            if who is not None:
+                self.taught[key] = who, vector
+        for i in range(len(self.base)):
+            self._rebuild(i)
+        return key in self.taught
+
+    def candidates(self, audio):
+        """목소리가 가장 비슷한 두 사람."""
+        blocks, _ = voiced_blocks(audio)
+        if len(self.names) < 2 or not len(blocks):
+            return []
+        scores = np.array(self.prints) @ self.embed(blocks)
+        return [self.names[i] for i in scores.argsort()[::-1][:2]]
 
     # ------------------------------------------------------------ 판정
     def segments(self, audio, hints=()):
@@ -227,18 +279,20 @@ class Speakers:
         best = order[0]
         sure = scores[best] >= SURE and (len(order) < 2 or scores[best] - scores[order[1]] >= MARGIN)
         if sure and not self.enrolled and length >= LONG_ENOUGH:  # 등록하지 않았으면 들을수록 지문을 다듬는다
-            mixed = self.prints[best] * 0.8 + vector * 0.2
-            self.prints[best] = mixed / np.linalg.norm(mixed)
+            self.prints[best] = unit(self.prints[best] * 0.8 + vector * 0.2)
+        elif sure and self.enrolled and length >= LEARN_LONG and scores[best] >= LEARN_SURE:
+            self.heard[best] = [*self.heard[best], vector][-LEARN_KEEP:]
+            self._rebuild(best)
         return self.names[best] + ("" if sure else "?")
 
     def split(self, audio, text, words, hints):
-        """확정된 문장을 [(이름, 텍스트)]로 나눈다. 단어는 가운데 시각을 보고 나눠 담는다."""
+        """확정된 문장을 [(이름, 텍스트, 소리)]로 나눈다. 단어는 가운데 시각을 보고 나눠 담는다."""
         parts = self.segments(audio, hints)
         if len(parts) == 1 or not words:
-            return [(max(parts, key=lambda p: p[2] - p[1])[0], text)]
+            return [(max(parts, key=lambda p: p[2] - p[1])[0], text, audio)]
         edges = [(a[2] + b[1]) / 2 for a, b in zip(parts, parts[1:])]
         groups = [[] for _ in parts]
         for w in words:
             middle = (w.t0_ms + w.t1_ms) / 2000
             groups[sum(middle >= e for e in edges)].append(w.text.strip())
-        return [(p[0], " ".join(g)) for p, g in zip(parts, groups) if g]
+        return [(p[0], " ".join(g), audio[int(p[1] * RATE):int(p[2] * RATE)]) for p, g in zip(parts, groups) if g]

@@ -8,6 +8,7 @@
 주고받는 메시지 (WebSocket)
   클라이언트 -> 서버   start(설정) 한 번, 이어서 16kHz 모노 int16 PCM(바이너리),
                        flush(마이크가 끊김: 말하던 문장 마무리), stop(종료),
+                       fix(number, back: 이름 고치기),
                        go(hold에 대한 답으로 계속 진행. start에 hold=true를 넣었을 때만)
   서버 -> 클라이언트   ready, core.Engine의 이벤트들, error, done
 """
@@ -23,7 +24,7 @@ import numpy as np
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
-from common import BLOCK, KEY_FILE, MAX_SPEAKERS, PORT, label, notice, saved_key
+from common import BLOCK, Fix, KEY_FILE, MAX_SPEAKERS, PORT, label, notice, saved_key
 from core import QWEN_MODELS, Engine
 
 MAX_QUEUE = 2000           # 처리가 밀릴 때 쌓아 둘 메시지 수 (30ms씩 약 60초)
@@ -82,11 +83,14 @@ def client_blocks(ws, go):
                     pcm, buffer = np.frombuffer(buffer[:size], "<i2"), buffer[size:]
                     yield pcm.astype(np.float32) / 32768, ahead is None and len(buffer) < size
                 continue
-            kind = json.loads(message)["type"]
+            data = json.loads(message)
+            kind = data["type"]
             if kind == "stop":
                 break
             elif kind == "go":
                 go.release()
+            elif kind == "fix":
+                yield Fix(int(data["number"]), int(data["back"])), True
             else:
                 yield None, True
     except ConnectionClosed:

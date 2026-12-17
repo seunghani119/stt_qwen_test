@@ -1,6 +1,7 @@
 """콘솔 화면과 마이크. main.py와 client.py가 함께 쓴다 (Windows, Mac)."""
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import wave
 import numpy as np
 import sounddevice as sd
 
-from common import BLOCK, RATE, label
+from common import BLOCK, RATE, Fix, label
 
 MIC_TIMEOUT = 3            # 이 시간 동안 입력이 없으면 마이크가 끊긴 것으로 판단
 COLORS = {"info": "90", "ok": "92", "warn": "91", "guide": "96"}
@@ -65,23 +66,39 @@ class Console:
 
 
 # ---------------------------------------------------------------- 키 입력
-def enter_pressed():
-    """기다리지 않고 확인한다. 지난번 확인 뒤로 Enter가 눌렸으면 True."""
-    pressed = False
+typing = []                # Windows에서 아직 Enter를 누르지 않은 글자
+
+
+def typed_lines():
+    """기다리지 않고 확인한다. 지난번 확인 뒤로 Enter까지 친 줄들을 돌려준다."""
+    lines = []
     if os.name == "nt":
         import msvcrt
         while msvcrt.kbhit():
             key = msvcrt.getwch()
             if key == "\x03":
                 raise KeyboardInterrupt
-            pressed |= key in "\r\n"
+            elif key in "\r\n":
+                lines.append("".join(typing).strip())
+                typing.clear()
+            elif key == "\b":
+                del typing[-1:]
+            elif key in "\x00\xe0":  # 방향키 같은 특수 키는 두 글자로 들어온다
+                msvcrt.getwch()
+            else:
+                typing.append(key)
     else:
         import select
         while select.select([sys.stdin], [], [], 0)[0]:
-            if not os.read(sys.stdin.fileno(), 1024):
+            data = os.read(sys.stdin.fileno(), 1024)  # 터미널은 Enter를 눌러야 입력을 넘겨준다
+            if not data:
                 break
-            pressed = True  # 터미널은 Enter를 눌러야 입력을 넘겨준다
-    return pressed
+            lines += [x.strip() for x in data.decode("utf-8", "replace").splitlines()]
+    return lines
+
+
+def enter_pressed():
+    return bool(typed_lines())
 
 
 # ---------------------------------------------------------------- 오디오 입력
@@ -158,7 +175,10 @@ def wav_blocks(path, ui):
 
 
 def pausable(blocks, ui, started):
-    """회의가 시작된 뒤 Enter를 누르면 멈추고, 다시 누르면 이어간다. 멈춘 동안의 소리는 버린다."""
+    """회의가 시작된 뒤 Enter를 누르면 멈추고, 다시 누르면 이어간다. 멈춘 동안의 소리는 버린다.
+
+    숫자를 치고 Enter를 누르면 Fix를 내보낸다 (멈춘 동안에도).
+    """
     ready = paused = False
     try:
         for item in blocks:
@@ -166,7 +186,14 @@ def pausable(blocks, ui, started):
                 ready = True
                 enter_pressed()  # 시작하기 전에 눌린 Enter는 무시한다
                 ui.line("Enter: 일시정지 / 다시 시작,  Ctrl+C: 종료", "90")
-            elif ready and enter_pressed():
+            for typed in typed_lines() if ready else ():
+                if typed:
+                    if re.fullmatch(r"[0-9]( +[0-9])?", typed):
+                        number, _, back = typed.partition(" ")
+                        yield Fix(int(number), int(back or 0)), True
+                    else:
+                        ui.line("알 수 없는 입력입니다. 이름을 고치려면 번호만 치고 Enter를 누르세요.", "90")
+                    continue
                 paused = not paused
                 if paused:
                     ui.line("일시정지했습니다. 지금부터 하는 말은 기록하지 않습니다. 다시 시작하려면 Enter를 누르세요.", "93")
