@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-set SERVER=100.90.116.98
+set SERVER=100.117.43.44
 if exist .venv\ready goto run
 echo 처음 한 번만 필요한 것을 설치합니다...
 py -3 -m venv .venv || goto fail
