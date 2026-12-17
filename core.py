@@ -18,7 +18,7 @@ import numpy as np
 import transcribe_cpp
 
 from common import BLOCK, HERE, RATE, Fix, label, notice
-from speakers import CAMPP_MODEL, Speakers, Turns, load_campp
+from speakers import VOICE_MODEL, Speakers, Turns, load_voice_model
 
 LOGS = HERE / "logs"
 STT_MODEL = r"C:\transcribe.cpp\cohere-transcribe-2.0-Q8_0.gguf"
@@ -38,23 +38,39 @@ PARTIAL_SEC = 0.5          # 임시 자막 갱신 주기
 PARTIAL_MIN_SEC = 1.0      # 이보다 짧은 조각은 오인식이 잦아 임시 자막을 띄우지 않음
 DIAR_FLUSH_SEC = 1.5       # 입력이 끝났을 때 지연분(최대 1.06초)을 밀어내는 무음 길이
 
-SYSTEM_PROMPT = """너는 음성인식 기록을 거르는 서기다. [현재 발화] 하나를 판정하고, 필요 없는 말을 지운다.
+SYSTEM_PROMPT = """너는 회의 음성인식 기록을 정리하는 서기다. [현재 발화] 하나를 보고 기록에 남길지 정하고, 군말만 지운다.
+가장 중요한 원칙: 회의 내용은 하나도 잃으면 안 된다. 버리거나 지우기 전에 한 번 더 확인하고, 조금이라도 의심스러우면 남긴다.
 
-keep=false (잡담): 인사, 날씨·식사·취미 같은 사담, 농담, 감탄사나 맞장구, 혼잣말, 한두 단어뿐이라 내용을 알 수 없는 조각.
-keep=true (기록): 업무·학습·일정·결정·할 일·요청·질문·문제·정보 등 나중에 다시 볼 가치가 있는 말.
+1. 남길지 정하기 (keep)
+keep=true가 기본이다. 아래 경우에만 keep=false로 한다.
+- 맞장구와 대답만 있는 말: "네.", "예.", "아니요.", "응.", "그러게요.", "괜찮아.", "네, 오케이.", "맞습니다."
+- 인사만 있는 말: "안녕하세요.", "반갑습니다.", "hello."
+- 접속어나 지시어만 있고 내용이 없는 조각: "그래서.", "지금.", "원래는 이제.", "근데 거기서 이제.", "그 다음에.", "저거는."
+- 회의와 상관없는 사담과 농담: 식사, 날씨, 놀리는 말
+- 사람 말로 볼 수 없는 소리: "미시바로바.", 한 글자 감탄사
+아래는 반드시 keep=true다.
+- 업무, 기술, 일정, 결정, 할 일, 질문, 설명, 의견이 들어 있는 말
+- 중간에 끊긴 문장이라도 뜻 있는 낱말(명사, 동사)이 하나라도 있는 말: "학교 컴퓨터가 내부망에서 돌아가잖아요.", "그때그때 올렸다 내렸다 하는 식이.", "통신 방법은 저희."
+- 짧아도 요청이나 질문인 말: "예, 한 번 해주세요.", "누가 말했는지 궁금한데."
 
-text 작성 규칙: 지우기만 한다. 고쳐 쓰지 않는다.
-- [현재 발화]를 그대로 베끼되 "어", "음", "아" 같은 군말, 말더듬, 잡담 부분만 지운다.
-- 남긴 단어는 한 글자도 바꾸지 않는다. 어미, 말투, 어순, 외국어도 그대로 둔다. 번역하지 않는다.
-- 단어를 새로 넣지 않는다. 끊긴 말은 끊긴 채로 둔다. 질문에 답하지 않는다.
-- [이전 발화]는 판정할 때만 참고하고 text에 절대 옮기지 않는다. 맨 앞의 "이름:"은 말한 사람이다.
-- keep=false이면 text는 빈 문자열이다.
+2. 군말 지우기 (text)
+지우는 것은 딱 두 가지다.
+- 뜻 없는 군말: "어", "음", "아", "엄", 문장 맨 앞의 "뭐"
+- 바로 이어서 반복된 같은 낱말: "어제 어제" -> "어제", "회의 회의가" -> "회의가"
+그 밖의 낱말은 모두 남긴다. "그러니까", "그냥", "지금", "근데", "저도", "아니" 같은 말과 문장의 앞부분, 뒷부분도 지우지 않는다.
+남긴 부분은 원문 글자와 띄어쓰기를 그대로 쓴다. "CPU로", "3.5가"처럼 붙어 있는 것은 붙인 채로 둔다.
+고쳐 쓰지 않는다. 어미, 말투, 어순, 외국어, 문장부호를 바꾸지 않고, 번역하지 않고, 낱말을 넣지 않는다. 질문에 답하지 않는다.
+[이전 발화]는 판정할 때 참고만 하고 text에 옮기지 않는다. 맨 앞의 "이름:"은 말한 사람이다.
+keep=false이면 text는 빈 문자열이다.
 
 예시:
-"어 그 내일 회의는 음 세 시로 세 시로 옮기죠" -> {"keep": true, "text": "내일 회의는 세 시로 옮기죠"}
-"아 배고프다 점심 뭐 먹지" -> {"keep": false, "text": ""}
-"하하 진짜 웃기네 아 맞다 서버 재시작 해야 돼" -> {"keep": true, "text": "서버 재시작 해야 돼"}
-"아예 다른 모델로 좀 조정 해달라고." -> {"keep": true, "text": "아예 다른 모델로 좀 조정 해달라고."}"""
+"어 그 내일 회의는 음 세 시로 세 시로 옮기죠" -> {"keep": true, "text": "그 내일 회의는 세 시로 옮기죠"}
+"뭐 그러니까 지금 서버를 CPU로 따로 돌리면" -> {"keep": true, "text": "그러니까 지금 서버를 CPU로 따로 돌리면"}
+"저도 처음엔 같은 건 줄 알았는데 모델을 넣으니까." -> {"keep": true, "text": "저도 처음엔 같은 건 줄 알았는데 모델을 넣으니까."}
+"그 테일 스케일 써가지고." -> {"keep": true, "text": "그 테일 스케일 써가지고."}
+"그래서 이제." -> {"keep": false, "text": ""}
+"네, 맞아요." -> {"keep": false, "text": ""}
+"아 배고프다 점심 뭐 먹지" -> {"keep": false, "text": ""}"""
 
 SCHEMA = {
     "type": "object",
@@ -161,6 +177,53 @@ def strip_fillers(text):
     return " ".join(kept)
 
 
+def respace(original, result):
+    """result가 original에서 글자를 지우기만 한 것이면 띄어쓰기를 원문대로 되돌린다. 아니면 그대로."""
+    pos = [i for i, c in enumerate(original) if not c.isspace()]
+    out = [c for c in result if not c.isspace()]
+    n, m = len(out), len(pos)
+    if not n or n > m:
+        return result
+    INF = float("inf")
+    def cut_after(k):   # 원문 pos[k] 바로 뒤가 단어 경계가 아니면 1
+        p = pos[k]
+        return 0 if p + 1 >= len(original) or original[p + 1].isspace() else 1
+    def cut_before(k):
+        p = pos[k]
+        return 0 if p == 0 or original[p - 1].isspace() else 1
+    # f[i][k]: out[:i]를 맞추고 out[i-1]이 원문 pos[k]에 놓였을 때 최소 비용 (끊김 1 + 단어 중간을 자른 쪽마다 1)
+    f = [[INF] * m for _ in range(n)]
+    back = [[-1] * m for _ in range(n)]
+    for k in range(m):
+        if out[0] == original[pos[k]]:
+            f[0][k] = cut_before(k) if k > 0 else 0
+    for i in range(1, n):
+        best, arg = INF, -1
+        for k in range(m):
+            if k >= 2 and f[i - 1][k - 2] + cut_after(k - 2) < best:
+                best, arg = f[i - 1][k - 2] + cut_after(k - 2), k - 2
+            if out[i] != original[pos[k]]:
+                continue
+            cont = f[i - 1][k - 1] if k >= 1 else INF
+            jump = best + 1 + cut_before(k)
+            if cont <= jump:
+                f[i][k], back[i][k] = cont, k - 1
+            else:
+                f[i][k], back[i][k] = jump, arg
+    end = [f[n - 1][k] + (cut_after(k) if k < m - 1 else 0) for k in range(m)]
+    k = min(range(m), key=lambda x: end[x])
+    if end[k] == INF:
+        return result
+    picks = []
+    for i in range(n - 1, -1, -1):
+        picks.append(pos[k]); k = back[i][k]
+    picks.reverse()
+    text = original[picks[0]]
+    for a, b in zip(picks, picks[1:]):
+        text += (" " if any(c.isspace() for c in original[a + 1:b]) else "") + original[b]
+    return text
+
+
 class Qwen:
     def __init__(self, model, port, log_path):
         self.url = f"http://127.0.0.1:{port}"
@@ -204,7 +267,10 @@ class Qwen:
         if not out["keep"]:
             return ""
         result = out["text"].strip()
-        return result if result and only_deleted(text, result) else strip_fillers(text)
+        if not (result and only_deleted(text, result)):
+            return strip_fillers(text)
+        # 모델이 바꾼 띄어쓰기를 되돌리고, 모델이 남긴 군말과 반복을 마저 지운다
+        return strip_fillers(respace(text, result))
 
     def close(self):
         self.proc.terminate()
@@ -319,9 +385,9 @@ class Engine:
     emit은 정제 스레드에서도 불리며, 예외를 내면 안 된다.
     """
 
-    def __init__(self, emit, qwen="qwen3", qwen_port=8099, diarize=True):
+    def __init__(self, emit, qwen="qwen3.5", qwen_port=8099, diarize=True):
         found = glob.glob(str(HF_HUB / QWEN_MODELS[qwen]))
-        diar_files = [DIAR_MODEL, CAMPP_MODEL] if diarize else []
+        diar_files = [DIAR_MODEL, VOICE_MODEL] if diarize else []
         for path in (STT_MODEL, LLAMA_SERVER, *diar_files, *(found or [QWEN_MODELS[qwen]])):
             if not os.path.exists(path):
                 raise SystemExit(f"파일이 없습니다: {path}")
@@ -333,7 +399,7 @@ class Engine:
             stack.callback(self.qwen.close)
             model = stack.enter_context(transcribe_cpp.Model(STT_MODEL))
             self.session = stack.enter_context(model.session())
-            self.diar_session = self.campp = None
+            self.diar_session = self.voice = None
             if diarize:
                 diar_model = stack.enter_context(transcribe_cpp.Model(str(DIAR_MODEL)))
                 self.diar_session = stack.enter_context(diar_model.diarize_session())
@@ -342,7 +408,7 @@ class Engine:
                 for _ in range(100):
                     warm_diar.feed(np.zeros(BLOCK, np.float32))
                 warm_diar.stream.reset()
-                self.campp = load_campp()
+                self.voice = load_voice_model()
             warm = np.random.default_rng(0).normal(0, 0.01, RATE * 10).astype(np.float32)
             for sec in (10, 3, 1):
                 self.session.run(warm[:RATE * sec], language="ko", timestamps="none")
@@ -370,7 +436,7 @@ class Engine:
         stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
         raw_path, clean_path = LOGS / f"{stamp}_raw.txt", LOGS / f"{stamp}_clean.txt"
         turns = Turns(self.diar_session) if diarize and self.diar_session else None
-        speakers = Speakers(self.campp) if turns else None
+        speakers = Speakers(self.voice) if turns else None
         seg = Segmenter(level, silence)
         transcript = Transcript(raw_path, clean_path)
         recent = collections.deque(maxlen=20)  # 이름을 고칠 수 있는 최근 말 (번호, 텍스트, 소리)

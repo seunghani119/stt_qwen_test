@@ -15,10 +15,10 @@
 |---|---|---|
 | 음성 인식 | Cohere Transcribe 2.0 (Q8_0) | 2.35GB |
 | 말하는 사람이 바뀌는 지점 찾기 | Nemotron 3 Diarization (Q8_0) | 109MB |
-| 목소리 비교해 이름 붙이기 | CAM++ (3D-Speaker, CPU) | 28MB |
-| 잡담 거르기 | Qwen3-4B-Instruct-2507 (Q4_K_M) | 2.5GB |
+| 목소리 비교해 이름 붙이기 | ERes2Net-base (3D-Speaker, CPU) | 40MB |
+| 잡담 거르기 | Qwen3.5-4B (Q4_K_M) | 2.7GB |
 
-Cohere와 Nemotron은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), CAM++는 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Qwen은 [llama.cpp](https://github.com/ggml-org/llama.cpp)로 실행합니다.
+Cohere와 Nemotron은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), ERes2Net은 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Qwen은 [llama.cpp](https://github.com/ggml-org/llama.cpp)로 실행합니다.
 
 ## 개발 환경
 
@@ -41,8 +41,8 @@ Cohere와 Nemotron은 [transcribe.cpp](https://github.com/handy-computer/transcr
    ```powershell
    .venv\Scripts\hf download handy-computer/cohere-transcribe-2.0-gguf cohere-transcribe-2.0-Q8_0.gguf --local-dir C:\transcribe.cpp
    .venv\Scripts\hf download handy-computer/Nemotron-3-Diarization-gguf Nemotron-3-Diarization-Q8_0.gguf --local-dir models
-   curl.exe -L -o models\campplus_zh_en_advanced.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
-   .venv\Scripts\hf download unsloth/Qwen3-4B-Instruct-2507-GGUF Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+   curl.exe -L -o models\eres2net_base_zh-cn.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx
+   .venv\Scripts\hf download unsloth/Qwen3.5-4B-GGUF Qwen3.5-4B-Q4_K_M.gguf
    ```
 
    Qwen은 Hugging Face 기본 캐시에서 찾으므로 `--local-dir`을 붙이지 않습니다.

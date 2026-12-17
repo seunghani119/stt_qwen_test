@@ -1,4 +1,4 @@
-"""마이크 -> Cohere STT 실시간 자막 + Nemotron + CAM++ 화자 구분 -> Qwen 잡담 정제 -> 텍스트 로그.
+"""마이크 -> Cohere STT 실시간 자막 + Nemotron + ERes2Net 화자 구분 -> Qwen 잡담 정제 -> 텍스트 로그.
 
 한 PC에서 혼자 실행하는 버전. 두 대로 나눠 쓰려면 server.py와 client.py를 실행한다.
 
@@ -25,7 +25,7 @@ def main():
     ap.add_argument("--device", type=int, help="입력 장치 번호 (--list 참고)")
     ap.add_argument("--list", action="store_true", help="입력 장치 목록만 출력")
     ap.add_argument("--lang", default="ko")
-    ap.add_argument("--qwen", choices=QWEN_MODELS, default="qwen3")
+    ap.add_argument("--qwen", choices=QWEN_MODELS, default="qwen3.5")
     ap.add_argument("--speakers", help="목소리를 등록할 사람 이름 (쉼표로 구분, 최대 8명)")
     ap.add_argument("--no-diarize", action="store_true", help="화자분리 끄기")
     ap.add_argument("--port", type=int, default=8099, help="llama-server가 쓸 포트")

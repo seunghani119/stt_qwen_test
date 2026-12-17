@@ -102,7 +102,7 @@ def main():
     ap = argparse.ArgumentParser(description="실시간 자막 서버")
     ap.add_argument("--host", default="127.0.0.1", help="접속을 받을 이 PC의 주소")
     ap.add_argument("--port", type=int, default=PORT)
-    ap.add_argument("--qwen", choices=QWEN_MODELS, default="qwen3")
+    ap.add_argument("--qwen", choices=QWEN_MODELS, default="qwen3.5")
     ap.add_argument("--qwen-port", type=int, default=8099, help="llama-server가 쓸 포트")
     ap.add_argument("--no-diarize", action="store_true", help="화자분리 모델을 올리지 않음")
     args = ap.parse_args()

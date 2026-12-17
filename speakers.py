@@ -1,7 +1,7 @@
 """누가 말했는지 판단한다.
 
   Nemotron (GPU)  소리를 이어 들으며 말하는 사람이 바뀌는 시점을 찾는다 -> Turns
-  CAM++ (CPU)     목소리를 지문(벡터)으로 바꿔 등록한 사람과 비교해 이름을 붙인다 -> Speakers
+  ERes2Net (CPU)  목소리를 지문(벡터)으로 바꿔 등록한 사람과 비교해 이름을 붙인다 -> Speakers
 """
 import numpy as np
 import sherpa_onnx
@@ -9,7 +9,8 @@ import transcribe_cpp
 
 from common import BLOCK, HERE, MAX_SPEAKERS, RATE, notice
 
-CAMPP_MODEL = HERE / "models/campplus_zh_en_advanced.onnx"
+# 3D-Speaker ERes2Net-base. 한국어 화자 26명으로 18개 모델을 비교해 가장 잘 맞힌 모델
+VOICE_MODEL = HERE / "models/eres2net_base_zh-cn.onnx"
 
 DIAR_FEED = 5              # Nemotron에 한 번에 넘기는 블록 수 (150ms)
 ENROLL_SEC = 8             # 목소리 등록에 필요한 1인당 말하기 길이
@@ -17,19 +18,19 @@ ENROLL_TRIES = 3           # 등록이 잘 안 됐을 때 같은 사람에게 �
 
 WINDOW = 50                # 문장 안에서 목소리를 비교하는 창 (블록 수, 1.5초)
 HOP = 8                    # 창을 옮기는 간격 (0.24초)
-SWITCH_COST = 0.2          # 클수록 한 문장을 여러 화자로 덜 나눔
-UNKNOWN = 0.42             # 문장을 나눌 때 '모르는 목소리'에 주는 점수
+SWITCH_COST = 0.1          # 클수록 한 문장을 여러 화자로 덜 나눔
+UNKNOWN = 0.37             # 문장을 나눌 때 '모르는 목소리'에 주는 점수
 MIN_PIECE = 10             # 이보다 짧게는 나누지 않음 (0.3초)
 
-SAME_PERSON = 0.70         # 등록한 두 지문이 이보다 비슷하면 같은 사람일 수 있음
+SAME_PERSON = 0.62         # 등록한 두 지문이 이보다 비슷하면 같은 사람일 수 있음
 STEADY = 0.50              # 등록 음성의 앞뒤가 이보다 다르면 여러 명이 섞였을 수 있음
-STRANGER = 0.40            # 누구와도 이만큼 비슷하지 않으면 등록하지 않은 사람
-SURE = 0.45                # 이름을 확신하는 최소 유사도
+STRANGER = 0.35            # 누구와도 이만큼 비슷하지 않으면 등록하지 않은 사람
+SURE = 0.40                # 이름을 확신하는 최소 유사도
 MARGIN = 0.05              # 2등과 이만큼 차이 나야 확신
 LONG_ENOUGH = 50           # 새 화자로 판단하려면 필요한 말 길이 (1.5초)
 
 # 회의 중 목소리 기준 보강. 한국어 화자 13명으로 고르고 다른 13명으로 확인한 값
-LEARN_SURE = 0.55          # 이만큼 비슷하고
+LEARN_SURE = 0.50          # 이만큼 비슷하고
 LEARN_LONG = 100           # 이만큼 길게 말했을 때만 스스로 보강한다 (3초)
 LEARN_WEIGHT = 0.3         # 스스로 들은 말의 비중. 나머지는 처음 등록한 목소리
 LEARN_KEEP = 8             # 최근 몇 문장을 쓸지
@@ -38,9 +39,9 @@ TEACH_WEIGHT = 0.5         # 사용자가 고쳐 준 말의 비중
 TEACH_KEEP = 5
 
 
-def load_campp():
+def load_voice_model():
     return sherpa_onnx.SpeakerEmbeddingExtractor(
-        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(CAMPP_MODEL), num_threads=2))
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(VOICE_MODEL), num_threads=2))
 
 
 class Turns:
