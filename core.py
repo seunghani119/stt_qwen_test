@@ -241,6 +241,7 @@ class Engine:
       partial  text                        인식 중인 자막 (빈 문자열이면 지움)
       final    id, time, speaker, text     확정된 문장
       refined  id, speaker, keep, text     같은 id 문장의 정제 결과
+      hold     text                        사용자가 Enter를 누르기를 기다리는 중
       notice   level, text                 안내문
     emit은 정제 스레드에서도 불리며, 예외를 내면 안 된다.
     """
@@ -284,10 +285,13 @@ class Engine:
     def __exit__(self, *exc):
         self.stack.close()
 
-    def run(self, blocks, emit, names=(), lang="ko", level=0.008, silence=0.7, diarize=True):
+    def run(self, blocks, emit, names=(), lang="ko", level=0.008, silence=0.7, diarize=True,
+            go=None):
         """대화 하나를 끝까지 처리하고 (원문 경로, 정제본 경로)를 반환한다.
 
         blocks는 (30ms 오디오 또는 None, 밀린 입력이 없는지)를 내는 제너레이터.
+        go를 주면 한 사람을 등록할 때마다 hold를 내보내고, go()가 참이 될 때까지
+        들어온 소리를 버리며 기다린다. go()는 신호 하나에 한 번만 참이어야 한다.
         """
         stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
         raw_path, clean_path = LOGS / f"{stamp}_raw.txt", LOGS / f"{stamp}_clean.txt"
@@ -341,14 +345,23 @@ class Engine:
             emit_ready()
             return done is not None
 
+        def wait(text):
+            """go 신호가 오면 True, 기다리다 입력이 끝나면 False."""
+            if go is None:
+                return True
+            emit({"type": "hold", "text": text})
+            return any(go() for _ in blocks)
+
         worker = threading.Thread(target=refine_worker, args=(self.qwen, jobs, clean_path, emit))
         worker.start()
         last = 0.0
         try:
             if turns and names:
-                speakers.enroll(blocks, names, lambda: Segmenter(level, 0.3), turns, emit)
+                speakers.enroll(blocks, names, lambda: Segmenter(level, 0.3), turns, emit, wait)
                 seg.position = turns.fed
-                emit(notice("이제 자유롭게 대화하세요.", "ok"))
+                if len(speakers.names) == len(names) and wait(
+                        "모두 등록했습니다. 회의를 시작하겠습니까? 준비되면 Enter를 누르세요."):
+                    emit(notice("회의를 시작합니다. 이제 자유롭게 대화하세요.", "ok"))
             for block, caught_up in blocks:
                 if feed(block):
                     continue

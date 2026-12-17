@@ -63,6 +63,26 @@ class Console:
                 print(text, flush=True)
 
 
+# ---------------------------------------------------------------- 키 입력
+def enter_pressed():
+    """기다리지 않고 확인한다. 지난번 확인 뒤로 Enter가 눌렸으면 True."""
+    pressed = False
+    if os.name == "nt":
+        import msvcrt
+        while msvcrt.kbhit():
+            key = msvcrt.getwch()
+            if key == "\x03":
+                raise KeyboardInterrupt
+            pressed |= key in "\r\n"
+    else:
+        import select
+        while select.select([sys.stdin], [], [], 0)[0]:
+            if not os.read(sys.stdin.fileno(), 1024):
+                break
+            pressed = True  # 터미널은 Enter를 눌러야 입력을 넘겨준다
+    return pressed
+
+
 # ---------------------------------------------------------------- 오디오 입력
 def mic_candidates():
     # WDM-KS는 잭이 비어 있어도 장치를 보여주므로 제외한다.
@@ -148,6 +168,9 @@ def show(ui, event):
         text = label(event["speaker"], event["text"])
         ui.line(f"  └ 저장: {text}" if event["keep"] else f"  └ 잡담 제외: {text}",
                 "92" if event["keep"] else "90")
+    elif kind == "hold":
+        enter_pressed()  # 물어보기 전에 눌린 Enter는 무시한다
+        ui.line(event["text"], "93")
     elif kind == "notice":
         ui.line(event["text"], COLORS.get(event["level"], "0"))
 

@@ -7,7 +7,8 @@
 
 주고받는 메시지 (WebSocket)
   클라이언트 -> 서버   start(설정) 한 번, 이어서 16kHz 모노 int16 PCM(바이너리),
-                       flush(마이크가 끊김: 말하던 문장 마무리), stop(종료)
+                       flush(마이크가 끊김: 말하던 문장 마무리), stop(종료),
+                       go(hold에 대한 답으로 계속 진행. start에 hold=true를 넣었을 때만)
   서버 -> 클라이언트   ready, core.Engine의 이벤트들, error, done
 """
 import argparse
@@ -60,10 +61,11 @@ def read_settings(message):
     if len(names) > MAX_SPEAKERS or not 0 < level < 1 or not 0.1 <= silence <= 10:
         raise ValueError("설정값이 범위를 벗어났습니다")
     return {"names": names, "lang": str(data.get("lang", "ko")), "level": level,
-            "silence": silence, "diarize": bool(data.get("diarize", True))}
+            "silence": silence, "diarize": bool(data.get("diarize", True)),
+            "hold": bool(data.get("hold", False))}
 
 
-def client_blocks(ws):
+def client_blocks(ws, go):
     """받은 소리를 30ms씩 내보낸다. 종료나 연결 끊김이면 말하던 문장을 마무리하고 끝낸다."""
     size = BLOCK * 2
     buffer, ahead = b"", None
@@ -79,8 +81,12 @@ def client_blocks(ws):
                 while len(buffer) >= size:
                     pcm, buffer = np.frombuffer(buffer[:size], "<i2"), buffer[size:]
                     yield pcm.astype(np.float32) / 32768, ahead is None and len(buffer) < size
-            elif json.loads(message)["type"] == "stop":
+                continue
+            kind = json.loads(message)["type"]
+            if kind == "stop":
                 break
+            elif kind == "go":
+                go.release()
             else:
                 yield None, True
     except ConnectionClosed:
@@ -130,7 +136,10 @@ def main():
                 return
             say(notice(f"접속: {who}"))
             emit({"type": "ready"})
-            raw, clean = engine.run(client_blocks(ws), emit, **settings)
+            go = threading.Semaphore(0)
+            hold = settings.pop("hold")  # 이 값을 보내지 않는 예전 클라이언트는 멈추지 않고 진행한다
+            raw, clean = engine.run(client_blocks(ws, go), emit, **settings,
+                                    go=(lambda: go.acquire(blocking=False)) if hold else None)
             emit({"type": "done", "raw": raw.name if raw.exists() else None,
                   "clean": clean.name if clean.exists() else None})
             say(notice(f"종료: {label(who, raw.name if raw.exists() else '저장할 내용 없음')}"))

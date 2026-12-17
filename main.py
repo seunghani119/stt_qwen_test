@@ -15,7 +15,7 @@ import sounddevice as sd
 
 from common import parse_names
 from core import QWEN_MODELS, Engine
-from terminal import Console, ask_names, mic_blocks, show, wav_blocks
+from terminal import Console, ask_names, enter_pressed, mic_blocks, show, wav_blocks
 
 
 def main():
@@ -46,7 +46,8 @@ def main():
     try:
         with Engine(emit, args.qwen, args.port, not args.no_diarize) as engine:
             blocks = wav_blocks(args.wav, ui) if args.wav else mic_blocks(args.device, ui)
-            raw, clean = engine.run(blocks, emit, names, args.lang, args.level, args.silence)
+            go = enter_pressed if not args.wav and sys.stdin.isatty() else None
+            raw, clean = engine.run(blocks, emit, names, args.lang, args.level, args.silence, go=go)
     except KeyboardInterrupt:
         return
     if raw.exists():

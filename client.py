@@ -18,7 +18,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
 from common import PORT, parse_names, saved_key
-from terminal import Console, ask_names, mic_blocks, show, wav_blocks
+from terminal import Console, ask_names, enter_pressed, mic_blocks, show, wav_blocks
 
 
 def to_pcm(block):
@@ -36,6 +36,8 @@ def receive(ws, ui, state):
                 state["ready"].set()
             else:
                 show(ui, event)
+                if event["type"] == "hold":
+                    state["hold"].set()
     except ConnectionClosed:
         pass
     finally:
@@ -65,7 +67,8 @@ def main():
     if args.speakers is None and not args.no_diarize and not args.wav and sys.stdin.isatty():
         args.speakers = ask_names()
     start = {"type": "start", "names": parse_names(args.speakers), "lang": args.lang,
-             "level": args.level, "silence": args.silence, "diarize": not args.no_diarize}
+             "level": args.level, "silence": args.silence, "diarize": not args.no_diarize,
+             "hold": not args.wav and sys.stdin.isatty()}
 
     try:
         ws = connect(f"ws://{args.server}:{args.port}", additional_headers={"Authorization": f"Bearer {key}"},
@@ -77,7 +80,8 @@ def main():
         raise SystemExit(f"서버에 연결하지 못했습니다 ({args.server}:{args.port}). "
                          f"서버 화면에 '접속 대기 중'이 떠 있는지 확인하세요.\n{e}")
 
-    state = {"ready": threading.Event(), "closed": threading.Event(), "end": None}
+    state = {"ready": threading.Event(), "closed": threading.Event(),
+             "hold": threading.Event(), "end": None}
     with ws:
         threading.Thread(target=receive, args=(ws, ui, state), daemon=True).start()
         blocks = None
@@ -89,6 +93,9 @@ def main():
                 ui.line(f"서버에 연결됨: {args.server}:{args.port}", "92")
                 blocks = wav_blocks(args.wav, ui) if args.wav else mic_blocks(args.device, ui)
                 for block, _ in blocks:
+                    if state["hold"].is_set() and enter_pressed():
+                        state["hold"].clear()
+                        ws.send(json.dumps({"type": "go"}))
                     ws.send(json.dumps({"type": "flush"}) if block is None else to_pcm(block))
         except (KeyboardInterrupt, ConnectionClosed):
             pass

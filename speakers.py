@@ -103,9 +103,11 @@ class Speakers:
         return vector / np.linalg.norm(vector)
 
     # ------------------------------------------------------------ 등록
-    def enroll(self, blocks, names, make_segmenter, turns, emit):
+    def enroll(self, blocks, names, make_segmenter, turns, emit, wait):
         """한 명씩 말하게 해 지문을 저장한다. 문제가 있으면 그 사람만 다시 등록한다."""
-        for name in names:
+        for i, name in enumerate(names):
+            if i and not wait(f"다음 사람({name}님) 목소리를 등록하겠습니까? 준비되면 Enter를 누르세요."):
+                return
             for attempt in range(1, ENROLL_TRIES + 1):
                 emit(notice(f"[목소리 등록] {name}님만 말해 주세요. {ENROLL_SEC}/{ENROLL_SEC}초가 될 때까지 "
                             "계속 말하면 됩니다.", "guide"))
