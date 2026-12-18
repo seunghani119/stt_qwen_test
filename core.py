@@ -21,8 +21,13 @@ from common import BLOCK, HERE, RATE, Fix, label, notice
 from speakers import VOICE_MODEL, Speakers, Turns, load_voice_model
 
 LOGS = HERE / "logs"
-STT_MODEL = r"C:\transcribe.cpp\cohere-transcribe-2.0-Q8_0.gguf"
+# Q4: Q8과 글자 오류율 차이 0.2%p 이하, VRAM은 0.9GB 덜 쓴다
+STT_MODEL = r"C:\transcribe.cpp\cohere-transcribe-2.0-Q4_K_M.gguf"
 DIAR_MODEL = HERE / "models/Nemotron-3-Diarization-Q8_0.gguf"
+# 번역 전용 모델. 시험한 번역 모델 중 7GB 안에 들어가면서 가장 정확했다
+MT_MODEL = HERE / "models/Hy-MT2-1.8B-Q8_0.gguf"
+LANGUAGES = {"en": "English", "ja": "Japanese", "zh": "Chinese", "vi": "Vietnamese", "th": "Thai",
+             "id": "Indonesian", "fr": "French", "de": "German", "es": "Spanish", "ru": "Russian"}
 LLAMA_SERVER = r"C:\llama-cuda\llama-server.exe"
 HF_HUB = Path.home() / ".cache/huggingface/hub"
 QWEN_MODELS = {
@@ -225,12 +230,12 @@ def respace(original, result):
 
 
 class Qwen:
-    def __init__(self, model, port, log_path):
+    def __init__(self, model, port, log_path, context=4096):
         self.url = f"http://127.0.0.1:{port}"
         self.log = open(log_path, "w", encoding="utf-8")
         self.proc = subprocess.Popen(
             [LLAMA_SERVER, "-m", model, "--host", "127.0.0.1", "--port", str(port),
-             "-ngl", "all", "-c", "4096", "-np", "1", "--reasoning", "off", "--no-ui"],
+             "-ngl", "all", "-c", str(context), "-np", "1", "--reasoning", "off", "--no-ui"],
             stdout=self.log, stderr=subprocess.STDOUT,
             # Ctrl+C가 서버에 전달되면 남은 문장을 정제할 수 없으므로 그룹을 분리
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
@@ -278,11 +283,39 @@ class Qwen:
         self.log.close()
 
 
-class Transcript:
-    """대화 하나의 기록 파일 두 개. 이름을 고치면 이미 저장한 줄도 바꾼다."""
+class Translator(Qwen):
+    """Hy-MT2로 정제된 문장을 번역한다. 서버를 띄우고 닫는 방법은 Qwen과 같다."""
 
-    def __init__(self, raw_path, clean_path):
-        self.raw_path, self.clean_path = raw_path, clean_path
+    def __init__(self, target, port, log_path):
+        super().__init__(str(MT_MODEL), port, log_path, context=2048)
+        self.code, self.target = target, LANGUAGES[target]
+        # 용어집 (한 줄에 "원래 말 = 번역할 말"). 없으면 그냥 번역한다.
+        path = HERE / f"glossary_{target}.txt"
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        self.terms = [tuple(x.strip() for x in line.split("=", 1)) for line in lines
+                      if "=" in line and not line.lstrip().startswith("#")]
+
+    def translate(self, text):
+        # 문장에 나온 용어만 알려 준다. 안 나온 용어까지 주면 번역에 끼워 넣을 수 있다.
+        terms = [f"{a} translates to {b}" for a, b in self.terms if a and b and a in text]
+        ask = (f"Translate the following text into {self.target}. Note that you should only output "
+               f"the translated result without any additional explanation:\n\n{text}")
+        if terms:
+            ask = "Reference the following translations:\n" + "\n".join(terms) + "\n\n" + ask
+        # 모델 카드가 권하는 설정
+        body = {"messages": [{"role": "user", "content": ask}], "max_tokens": 512,
+                "temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05}
+        req = urllib.request.Request(self.url + "/v1/chat/completions", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)["choices"][0]["message"]["content"].strip()
+
+
+class Transcript:
+    """대화 하나의 기록 파일 (원문, 정제본, 번역). 이름을 고치면 이미 저장한 줄도 바꾼다."""
+
+    def __init__(self, raw_path, clean_path, trans_path):
+        self.raw_path, self.clean_path, self.trans_path = raw_path, clean_path, trans_path
         self.lock = threading.Lock()  # 음성 스레드와 정제 스레드가 함께 쓴다
         self.lines = {}               # 번호 -> {when, speaker, raw, clean, mark}
 
@@ -296,7 +329,8 @@ class Transcript:
 
     def add(self, number, when, speaker, text):
         with self.lock:
-            self.lines[number] = line = {"when": when, "speaker": speaker, "raw": text, "clean": "", "mark": ""}
+            self.lines[number] = line = {"when": when, "speaker": speaker, "raw": text, "clean": "", "mark": "",
+                                         "trans": ""}
             self._append(self.raw_path, line, "raw")
 
     def add_clean(self, number, text, mark=""):
@@ -304,6 +338,12 @@ class Transcript:
             line = self.lines[number]
             line["clean"], line["mark"] = text, mark
             self._append(self.clean_path, line, "clean")
+
+    def add_translation(self, number, text):
+        with self.lock:
+            line = self.lines[number]
+            line["trans"] = text
+            self._append(self.trans_path, line, "trans")
 
     def speaker(self, number):
         with self.lock:
@@ -316,7 +356,7 @@ class Transcript:
             if line["speaker"] == speaker:
                 return
             line["speaker"] = speaker
-            for path, kind in ((self.raw_path, "raw"), (self.clean_path, "clean")):
+            for path, kind in ((self.raw_path, "raw"), (self.clean_path, "clean"), (self.trans_path, "trans")):
                 if line[kind]:
                     new = path.with_suffix(".tmp")  # 쓰다가 꺼져도 원래 파일은 남는다
                     new.write_text("".join(self._format(x, kind) for x in self.lines.values() if x[kind]),
@@ -324,7 +364,7 @@ class Transcript:
                     os.replace(new, path)
 
 
-def refine_worker(qwen, jobs, transcript, emit):
+def refine_worker(qwen, translator, jobs, transcript, emit):
     context = collections.deque(maxlen=3)
     while (job := jobs.get()) is not None:
         number, text = job
@@ -338,6 +378,14 @@ def refine_worker(qwen, jobs, transcript, emit):
                 transcript.add_clean(number, result)
             emit({"type": "refined", "id": number, "speaker": transcript.speaker(number),
                   "keep": bool(result), "text": result or text})
+            if result and translator:
+                try:
+                    translated = translator.translate(result)
+                except Exception as e:  # 번역에 실패해도 정제본은 이미 저장됐다
+                    emit(notice(f"  ! 번역 오류: {e}", "warn"))
+                else:
+                    transcript.add_translation(number, translated)
+                    emit({"type": "translated", "id": number, "text": translated})
         context.append(label(transcript.speaker(number), text))
 
 
@@ -379,16 +427,19 @@ class Engine:
       partial  text                        인식 중인 자막 (빈 문자열이면 지움)
       final    id, time, speaker, text     확정된 문장
       refined  id, speaker, keep, text     같은 id 문장의 정제 결과
+      translated id, text                  저장한 문장의 번역 (번역을 켰을 때)
       hold     text                        사용자가 Enter를 누르기를 기다리는 중
       started                              등록을 마치고 회의 기록을 시작함
       notice   level, text                 안내문
     emit은 정제 스레드에서도 불리며, 예외를 내면 안 된다.
     """
 
-    def __init__(self, emit, qwen="qwen3.5", qwen_port=8099, diarize=True):
+    def __init__(self, emit, qwen="qwen3.5", qwen_port=8099, diarize=True, translate="en"):
+        """translate: 번역할 언어 (LANGUAGES의 키) 또는 None. 번역 서버는 qwen_port + 1을 쓴다."""
         found = glob.glob(str(HF_HUB / QWEN_MODELS[qwen]))
         diar_files = [DIAR_MODEL, VOICE_MODEL] if diarize else []
-        for path in (STT_MODEL, LLAMA_SERVER, *diar_files, *(found or [QWEN_MODELS[qwen]])):
+        mt_files = [MT_MODEL] if translate else []
+        for path in (STT_MODEL, LLAMA_SERVER, *diar_files, *mt_files, *(found or [QWEN_MODELS[qwen]])):
             if not os.path.exists(path):
                 raise SystemExit(f"파일이 없습니다: {path}")
         LOGS.mkdir(exist_ok=True)
@@ -397,6 +448,10 @@ class Engine:
         with contextlib.ExitStack() as stack:  # 준비하다 실패하면 올린 것을 모두 내린다
             self.qwen = Qwen(found[0], qwen_port, LOGS / "llama-server.log")
             stack.callback(self.qwen.close)
+            self.translator = None
+            if translate:
+                self.translator = Translator(translate, qwen_port + 1, LOGS / "llama-server-mt.log")
+                stack.callback(self.translator.close)
             model = stack.enter_context(transcribe_cpp.Model(STT_MODEL))
             self.session = stack.enter_context(model.session())
             self.diar_session = self.voice = None
@@ -414,9 +469,13 @@ class Engine:
                 self.session.run(warm[:RATE * sec], language="ko", timestamps="none")
             self.qwen.wait_ready()
             self.qwen.refine("안녕하세요", [])
+            if self.translator:
+                self.translator.wait_ready()
+                self.translator.translate("안녕하세요")
             self.stack = stack.pop_all()
         emit(notice(f"준비 완료: STT {model.device.description} / Qwen {Path(found[0]).name}"
-                    f" / 화자분리 {'켜짐' if diarize else '꺼짐'}", "ok"))
+                    f" / 화자분리 {'켜짐' if diarize else '꺼짐'}"
+                    f" / 번역 {self.translator.target if self.translator else '꺼짐'}", "ok"))
 
     def __enter__(self):
         return self
@@ -426,7 +485,7 @@ class Engine:
 
     def run(self, blocks, emit, names=(), lang="ko", level=0.008, silence=0.7, diarize=True,
             go=None):
-        """대화 하나를 끝까지 처리하고 (원문 경로, 정제본 경로)를 반환한다.
+        """대화 하나를 끝까지 처리하고 (원문 경로, 정제본 경로, 번역 경로)를 반환한다.
 
         blocks는 (30ms 오디오 또는 None 또는 Fix, 밀린 입력이 없는지)를 내는 제너레이터.
         None은 말하던 문장을 마무리하라는 뜻, Fix는 이름을 고치라는 뜻이다.
@@ -435,10 +494,11 @@ class Engine:
         """
         stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
         raw_path, clean_path = LOGS / f"{stamp}_raw.txt", LOGS / f"{stamp}_clean.txt"
+        trans_path = LOGS / f"{stamp}_{self.translator.code if self.translator else 'trans'}.txt"
         turns = Turns(self.diar_session) if diarize and self.diar_session else None
         speakers = Speakers(self.voice) if turns else None
         seg = Segmenter(level, silence)
-        transcript = Transcript(raw_path, clean_path)
+        transcript = Transcript(raw_path, clean_path, trans_path)
         recent = collections.deque(maxlen=20)  # 이름을 고칠 수 있는 최근 말 (번호, 텍스트, 소리)
         jobs = queue.Queue()
         waiting = collections.deque()  # Nemotron이 따라오기를 기다리는 확정 문장
@@ -515,7 +575,7 @@ class Engine:
             emit({"type": "hold", "text": text})
             return any(go() for _ in blocks)
 
-        worker = threading.Thread(target=refine_worker, args=(self.qwen, jobs, transcript, emit))
+        worker = threading.Thread(target=refine_worker, args=(self.qwen, self.translator, jobs, transcript, emit))
         worker.start()
         last = 0.0
         try:
@@ -550,4 +610,4 @@ class Engine:
             worker.join()
             if turns:
                 turns.stream.reset()
-        return raw_path, clean_path
+        return raw_path, clean_path, trans_path

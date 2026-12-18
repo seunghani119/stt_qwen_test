@@ -218,6 +218,8 @@ def show(ui, event):
         text = label(event["speaker"], event["text"])
         ui.line(f"  └ 저장: {text}" if event["keep"] else f"  └ 잡담 제외: {text}",
                 "92" if event["keep"] else "90")
+    elif kind == "translated":
+        ui.line(f"  └ 번역: {event['text']}", "96")
     elif kind == "hold":
         enter_pressed()  # 물어보기 전에 눌린 Enter는 무시한다
         ui.line(event["text"], "93")

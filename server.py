@@ -25,7 +25,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
 from common import BLOCK, Fix, KEY_FILE, MAX_SPEAKERS, PORT, label, notice, saved_key
-from core import QWEN_MODELS, Engine
+from core import LANGUAGES, QWEN_MODELS, Engine
 
 MAX_QUEUE = 2000           # 처리가 밀릴 때 쌓아 둘 메시지 수 (30ms씩 약 60초)
 
@@ -105,6 +105,8 @@ def main():
     ap.add_argument("--qwen", choices=QWEN_MODELS, default="qwen3.5")
     ap.add_argument("--qwen-port", type=int, default=8099, help="llama-server가 쓸 포트")
     ap.add_argument("--no-diarize", action="store_true", help="화자분리 모델을 올리지 않음")
+    ap.add_argument("--translate", default="en", choices=[*LANGUAGES, "off"],
+                    help="저장한 문장을 번역할 언어 (off: 번역 안 함)")
     args = ap.parse_args()
     check_host(args.host)
     expected = f"Bearer {load_or_create_key()}".encode()
@@ -142,10 +144,11 @@ def main():
             emit({"type": "ready"})
             go = threading.Semaphore(0)
             hold = settings.pop("hold")  # 이 값을 보내지 않는 예전 클라이언트는 멈추지 않고 진행한다
-            raw, clean = engine.run(client_blocks(ws, go), emit, **settings,
+            raw, clean, trans = engine.run(client_blocks(ws, go), emit, **settings,
                                     go=(lambda: go.acquire(blocking=False)) if hold else None)
             emit({"type": "done", "raw": raw.name if raw.exists() else None,
-                  "clean": clean.name if clean.exists() else None})
+                  "clean": clean.name if clean.exists() else None,
+                  "translated": trans.name if trans.exists() else None})
             say(notice(f"종료: {label(who, raw.name if raw.exists() else '저장할 내용 없음')}"))
         except ConnectionClosed:
             pass
@@ -156,7 +159,8 @@ def main():
             in_use.release()
 
     try:
-        with Engine(say, args.qwen, args.qwen_port, not args.no_diarize) as engine:
+        with Engine(say, args.qwen, args.qwen_port, not args.no_diarize,
+                    None if args.translate == "off" else args.translate) as engine:
             with serve(handle, args.host, args.port, process_request=check_key, compression=None,
                        max_size=2 ** 16, max_queue=MAX_QUEUE) as server:
                 # Windows에서는 serve_forever가 Ctrl+C를 막으므로 다른 스레드에서 돌린다

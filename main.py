@@ -15,7 +15,7 @@ import threading
 import sounddevice as sd
 
 from common import parse_names
-from core import QWEN_MODELS, Engine
+from core import LANGUAGES, QWEN_MODELS, Engine
 from terminal import Console, ask_names, enter_pressed, mic_blocks, pausable, show, wav_blocks
 
 
@@ -31,6 +31,8 @@ def main():
     ap.add_argument("--port", type=int, default=8099, help="llama-server가 쓸 포트")
     ap.add_argument("--level", type=float, default=0.008, help="발화로 볼 최소 음량 (작을수록 민감)")
     ap.add_argument("--silence", type=float, default=0.7, help="문장을 끊는 침묵 길이(초)")
+    ap.add_argument("--translate", default="en", choices=[*LANGUAGES, "off"],
+                    help="저장한 문장을 번역할 언어 (off: 번역 안 함)")
     args = ap.parse_args()
 
     ui = Console()
@@ -49,17 +51,19 @@ def main():
             started.set()
 
     try:
-        with Engine(emit, args.qwen, args.port, not args.no_diarize) as engine:
+        with Engine(emit, args.qwen, args.port, not args.no_diarize,
+                    None if args.translate == "off" else args.translate) as engine:
             blocks = wav_blocks(args.wav, ui) if args.wav else mic_blocks(args.device, ui)
             go = None
             if not args.wav and sys.stdin.isatty():
                 go = enter_pressed
                 blocks = pausable(blocks, ui, started)
-            raw, clean = engine.run(blocks, emit, names, args.lang, args.level, args.silence, go=go)
+            raw, clean, trans = engine.run(blocks, emit, names, args.lang, args.level, args.silence, go=go)
     except KeyboardInterrupt:
         return
     if raw.exists():
-        ui.line(f"원문:   {raw}\n정제본: {clean if clean.exists() else '(저장할 내용 없음)'}", "92")
+        ui.line(f"원문:   {raw}\n정제본: {clean if clean.exists() else '(저장할 내용 없음)'}"
+                + (f"\n번역:   {trans}" if trans.exists() else ""), "92")
 
 
 if __name__ == "__main__":

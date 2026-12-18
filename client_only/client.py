@@ -123,7 +123,8 @@ def main():
     elif end["type"] == "error":
         ui.line(end["text"], "91")
     else:
-        ui.line(f"서버에 저장됨: {end['raw'] or '(인식된 말 없음)'} / {end['clean'] or '(정제본 없음)'}", "92")
+        ui.line(f"서버에 저장됨: {end['raw'] or '(인식된 말 없음)'} / {end['clean'] or '(정제본 없음)'}"
+                + (f" / {end['translated']}" if end.get("translated") else ""), "92")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,9 @@
+# 번역 용어집 (영어). 한 줄에 "원래 말 = 번역할 말". 문장에 나온 용어만 번역기에 알려 준다.
+# 회사·제품 이름이나 팀에서 정해 쓰는 말을 여기에 더하면 된다.
+화자 분리 = speaker diarization
+화자 인식 = speaker recognition
+보조 LLM = auxiliary LLM
+큐웬 = Qwen
+코히어 = Cohere
+테일스케일 = Tailscale
+네모트론 = Nemotron
